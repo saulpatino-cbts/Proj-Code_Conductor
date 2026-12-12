@@ -51,10 +51,36 @@ export function describeApprovalRequests(requests: readonly ApprovalRequest[]): 
 }
 
 /**
+ * Reads and throws away input that arrives before the confirmation question is shown. A key
+ * pressed before the prompt existed, such as the Enter that chose "Continue in terminal" in
+ * VS Code, must not answer, and so deny, a question nobody has seen yet (#230). Ctrl-C, Ctrl-D
+ * and end of input in that window still refuse. The returned function stops discarding and
+ * reports whether one of them arrived.
+ */
+function discardEarlyInput(input: TerminalInput): () => boolean {
+  let interrupted = false;
+  const discard = (chunk: Buffer | string): void => {
+    const text = typeof chunk === 'string' ? chunk : chunk.toString('latin1');
+    if (text.includes('\u0003') || text.includes('\u0004')) interrupted = true;
+  };
+  const ended = (): void => { interrupted = true; };
+  input.on('data', discard);
+  input.once('end', ended);
+  return () => {
+    input.off('data', discard);
+    input.off('end', ended);
+    // Paused, later input stays buffered for the prompt, which resumes the stream.
+    input.pause();
+    return interrupted || input.readableEnded;
+  };
+}
+
+/**
  * Asks in the invoking terminal immediately before the action. A non-interactive
  * process cannot approve anything: the request is refused as missing. Approval
  * requires typing the confirmation code shown with these requests; any other
- * answer, end of input or Ctrl-C denies.
+ * answer, end of input or Ctrl-C denies. Input that arrived before the question was
+ * shown is discarded, never taken as the answer.
  */
 export class TerminalApprover implements Approver {
   readonly #input: TerminalInput;
@@ -68,11 +94,16 @@ export class TerminalApprover implements Approver {
   async decide(requests: readonly ApprovalRequest[]): Promise<ApprovalDecision | undefined> {
     if (!this.#input.isTTY || !this.#output.isTTY) return undefined;
     const code = confirmationCode(requests);
-    // The pause lets the terminal render the lead-in as its own short insertion, which a
-    // screen reader reads, before the long description that it skips.
-    this.#output.write(`\n${approvalLeadIn(requests.length)}\n`);
-    await new Promise((resolve) => setTimeout(resolve, LEAD_IN_PAUSE_MS));
-    this.#output.write(describeApprovalRequests(requests));
+    const stopDiscarding = discardEarlyInput(this.#input);
+    let interrupted: boolean;
+    try {
+      // The pause lets the terminal render the lead-in as its own short insertion, which a
+      // screen reader reads, before the long description that it skips.
+      this.#output.write(`\n${approvalLeadIn(requests.length)}\n`);
+      await new Promise((resolve) => setTimeout(resolve, LEAD_IN_PAUSE_MS));
+      this.#output.write(describeApprovalRequests(requests));
+    } finally { interrupted = stopDiscarding(); }
+    if (interrupted) return { approved: false, approver: 'interactive-terminal' };
     const prompt = createInterface({ input: this.#input, output: this.#output, terminal: true });
     // question() does not settle when the input closes, so end of input (Ctrl-D)
     // and Ctrl-C abort it explicitly; both are refusals, never a hang.
@@ -80,8 +111,10 @@ export class TerminalApprover implements Approver {
     prompt.once('close', () => abort.abort());
     prompt.once('SIGINT', () => abort.abort());
     try {
-      const answer = await prompt.question(`Type ${code} to approve these ${requests.length} action(s); anything else denies: `, { signal: abort.signal });
-      return { approved: answer.trim() === code, approver: 'interactive-terminal' };
+      const answer = (await prompt.question(`Type ${code} to approve these ${requests.length} action(s); anything else denies: `, { signal: abort.signal })).trim();
+      // Say why, so a denial is never a silent failure for someone listening to the terminal.
+      if (answer !== code) this.#output.write(answer ? 'Denied: that was not the confirmation code.\n' : 'Denied: no confirmation code was entered.\n');
+      return { approved: answer === code, approver: 'interactive-terminal' };
     } catch {
       return { approved: false, approver: 'interactive-terminal' };
     } finally { prompt.close(); }
