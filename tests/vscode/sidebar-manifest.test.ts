@@ -3,11 +3,15 @@ import { describe, expect, it } from 'vitest';
 
 type WelcomeView = { view: string; when: string; contents: string };
 const manifest = JSON.parse(readFileSync(new URL('../../apps/vscode/package.json', import.meta.url), 'utf8')) as {
-  contributes?: { viewsWelcome?: WelcomeView[] };
+  contributes?: { viewsWelcome?: WelcomeView[]; views?: Record<string, Array<{ id: string }>> };
 };
 
 describe('sidebar first-use guidance', () => {
-  it.each(['codeConductor.workstation', 'codeConductor.policy'])('explains how to populate %s when no folder is open', (view) => {
+  it('opens the sidebar on the Overview (#138)', () => {
+    expect(manifest.contributes?.views?.codeConductor?.map((view) => view.id)).toEqual(['codeConductor.overview', 'codeConductor.runs', 'codeConductor.workstation', 'codeConductor.policy']);
+  });
+
+  it.each(['codeConductor.overview', 'codeConductor.workstation', 'codeConductor.policy'])('explains how to populate %s when no folder is open', (view) => {
     const welcome = manifest.contributes?.viewsWelcome?.find((item) => item.view === view);
     expect(welcome?.when).toBe('workbenchState == empty');
     expect(welcome?.contents).toContain('[Open Folder](command:vscode.openFolder)');

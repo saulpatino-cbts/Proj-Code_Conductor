@@ -97,6 +97,9 @@ function installPlan(repository: string, pack: 'github-expert-engineer-pack' | '
   return { repository: realpathSync(repository), targets: ['codex'], apmVersion: '0.40.0', action, name: pack, pack: reference(pack), packs: [reference(pack)], metadata: [{ path: 'apm.yml', operation: 'add', afterSha256: 'a'.repeat(64), after: 'name: repository\n' }], projections: [{ path: '.agents/skills/x/SKILL.md', operation: 'add', afterSha256: 'b'.repeat(64), after: '# x\n' }], blocked, audit: { status: 0, outputSha256: 'c'.repeat(64) }, digest, scope: 'staged-install-plan' };
 }
 function rows() { return host.trees.get('codeConductor.runs').getChildren().map((item: any) => item.node); }
+function overview() { return host.trees.get('codeConductor.overview').getChildren().map((item: any) => item.node); }
+/** A result waiting for a person: it gives the run a manual-handoff next action. */
+const awaitingResult = { taskId: 'T', assignmentId: 'A', agentId: 'builder', role: 'builder', stance: 'constructive', provider: 'openai', harness: 'codex', billingChannel: 'subscription', status: 'awaiting_external', changes: [], tests: [], evidence: [], findings: [], risks: [], blockers: [], recommendation: 'human_required' };
 function watcherPath(path: string): string { return path.replace(/\\/g, '/'); }
 const apmFound = (state: Map<string, unknown>) => state.set('codeConductor.startupDiscovery', { version: 3, capturedAt: '2026-10-28T01:00:00Z', commands: { apm: true }, extensions: {} });
 const labels = (nodes: any[]): string[] => nodes.flatMap((node: any) => [node.label, ...labels(node.children ?? [])]);
@@ -649,13 +652,80 @@ describe('extension task, evidence and knowledge events', () => {
     expect(input).not.toHaveBeenCalled();
     expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(expect.stringContaining('trusted local Linux workspace'));
   });
+  it('opens with what the repository needs: decisions, next actions, the latest run, workstation and policy (#138)', async () => {
+    const { run, runPath } = await setup(true);
+    writeFileSync(join(runPath, 'manifest.json'), JSON.stringify({ ...run, results: [awaitingResult] }));
+    await host.commands.get('codeConductor.refreshRuns')!();
+    const shown = overview();
+    expect(shown.map((node: any) => node.label.split(':')[0])).toEqual(['Repository', 'Needs you', 'Latest run', 'Workstation', 'Policy']);
+    expect(shown[0]).toMatchObject({ label: 'Repository: repository', description: 'trusted' });
+    expect(shown[0].command).toBeUndefined();
+    const recorded = rows().find((node: any) => node.contextValue === 'run');
+    expect(recorded.decision).toBe('incomplete');
+    const needs = shown[1];
+    expect(needs.expanded).toBe(true);
+    // The state leads the label, so it survives a narrow sidebar; the row opens the run summary.
+    expect(needs.children[0]).toMatchObject({ label: `Incomplete: ${recorded.label}`, command: { command: 'codeConductor.openRun', arguments: [run.runId] } });
+    // The same next actions as the run's own rows, naming the run.
+    const actions = recorded.children.filter((node: any) => node.command?.command === 'codeConductor.performAction');
+    expect(actions.length).toBeGreaterThan(0);
+    const listed = needs.children.filter((node: any) => node.command?.command === 'codeConductor.performAction');
+    expect(listed.map((node: any) => node.command)).toEqual(actions.slice(0, 4).map((node: any) => node.command));
+    expect(listed[0].description).toContain(recorded.label);
+    expect(shown[2]).toMatchObject({ description: 'incomplete', command: { command: 'codeConductor.openRun', arguments: [run.runId] } });
+    expect(shown[4].label).toMatch(/^Policy: (subscriptions only|separately billed API allowed)$/);
+    expect(shown[4].description).toMatch(/^\d+ role\(s\) · \d+ risk class\(es\)$/);
+    // A screen reader hears the state in words, not only the icon.
+    const item = host.trees.get('codeConductor.overview').getChildren()[1];
+    expect(item.accessibilityInformation).toEqual({ label: `Needs you, ${needs.description}` });
+  });
+
+  it('lists the first five things that need you and points to Runs for the rest (#138)', async () => {
+    const { run, runPath } = await setup(true);
+    writeFileSync(join(runPath, 'manifest.json'), JSON.stringify({ ...run, results: [awaitingResult] }));
+    for (const id of ['CC-test2', 'CC-test3']) {
+      mkdirSync(join(temp, 'home/runs', id), { recursive: true });
+      writeFileSync(join(temp, 'home/runs', id, 'manifest.json'), JSON.stringify({ ...run, runId: id, results: [awaitingResult] }));
+      writeFileSync(join(temp, 'home/runs', id, 'events.jsonl'), JSON.stringify({ runId: id, assignmentId: 'A', type: 'assignment.started', at: new Date().toISOString() }) + '\n');
+    }
+    await host.commands.get('codeConductor.refreshRuns')!();
+    const needs = overview()[1];
+    const total = rows().filter((node: any) => node.contextValue === 'run').flatMap((node: any) => [node, ...node.children.filter((child: any) => child.command?.command === 'codeConductor.performAction')]).length;
+    expect(total).toBeGreaterThan(5);
+    expect(needs.description).toBe(`${total} item(s)`);
+    expect(needs.children).toHaveLength(6);
+    expect(needs.children[5]).toMatchObject({ label: `${total - 5} more in Runs`, description: 'newest run first' });
+    expect(needs.children[5].command).toBeUndefined();
+  });
+
+  it('tells you what to do first: trust, select a repository, or plan the first task (#138)', async () => {
+    const { run, runPath } = await setup(false);
+    host.trusted = false;
+    await host.commands.get('codeConductor.refreshRuns')!();
+    let shown = overview();
+    expect(shown[0]).toMatchObject({ description: 'Restricted Mode · trust it to run tasks', command: { command: 'workbench.trust.manage' } });
+    expect(shown.find((node: any) => node.label.startsWith('Workstation'))).toMatchObject({ label: 'Workstation: not checked', description: 'Restricted Mode' });
+    expect(shown.find((node: any) => node.label.startsWith('Policy'))).toMatchObject({ label: 'Policy: not read', description: 'Restricted Mode' });
+    host.trusted = true;
+    host.folders = [{ uri: { fsPath: run.task.repository }, name: 'repository' }, { uri: { fsPath: join(temp, 'other') }, name: 'other' }];
+    expect(overview()).toEqual([expect.objectContaining({ label: 'Select a repository', command: expect.objectContaining({ command: 'codeConductor.selectWorkspace' }) })]);
+    host.folders = [{ uri: { fsPath: run.task.repository }, name: 'repository' }];
+    rmSync(runPath, { recursive: true, force: true });
+    await host.commands.get('codeConductor.refreshRuns')!();
+    shown = overview();
+    expect(shown.map((node: any) => node.label.split(':')[0])).toEqual(['Repository', 'Needs you', 'Workstation', 'Policy']);
+    expect(shown[1].children).toEqual([expect.objectContaining({ label: 'Plan your first task', command: expect.objectContaining({ command: 'codeConductor.plan' }) })]);
+    host.folders = [];
+    expect(overview()).toEqual([]);
+  });
+
   it('gives every row in every view a registered, working command or an explanation', async () => {
     await setup(true);
     await host.commands.get('codeConductor.refreshRuns')!();
     const vscode = await import('vscode');
     const contributed = new Set((JSON.parse(readFileSync(join(process.cwd(), 'apps/vscode/package.json'), 'utf8')).contributes.commands as Array<{ command: string }>).map((item) => item.command));
     const walk = (nodes: any[], path: string[]): Array<{ node: any; path: string }> => nodes.flatMap((node) => [{ node, path: [...path, node.label].join(' › ') }, ...walk(node.children ?? [], [...path, node.label])]);
-    const all = ['codeConductor.runs', 'codeConductor.workstation', 'codeConductor.policy'].flatMap((id) => walk(host.trees.get(id).getChildren().map((item: any) => item.node), [id]));
+    const all = ['codeConductor.overview', 'codeConductor.runs', 'codeConductor.workstation', 'codeConductor.policy'].flatMap((id) => walk(host.trees.get(id).getChildren().map((item: any) => item.node), [id]));
     expect(all.length).toBeGreaterThan(10);
     expect(all.some(({ node }) => node.contextValue === 'run')).toBe(true);
     expect(all.filter(({ node }) => node.command).length).toBeGreaterThan(5);

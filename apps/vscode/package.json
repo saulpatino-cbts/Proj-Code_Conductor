@@ -18,6 +18,7 @@
   ],
   "activationEvents": [
     "onStartupFinished",
+    "onView:codeConductor.overview",
     "onView:codeConductor.runs",
     "onCommand:codeConductor.doctor"
   ],
@@ -176,6 +177,12 @@
     "views": {
       "codeConductor": [
         {
+          "id": "codeConductor.overview",
+          "name": "Overview",
+          "icon": "media/conductor.svg",
+          "contextualTitle": "Architect Code Conductor overview"
+        },
+        {
           "id": "codeConductor.runs",
           "name": "Runs",
           "icon": "media/conductor.svg",
@@ -198,6 +205,11 @@
     },
     "menus": {
       "view/title": [
+        {
+          "command": "codeConductor.refreshRuns",
+          "when": "view == codeConductor.overview",
+          "group": "navigation@1"
+        },
         {
           "command": "codeConductor.plan",
           "when": "view == codeConductor.runs",
@@ -268,6 +280,11 @@
       ]
     },
     "viewsWelcome": [
+      {
+        "view": "codeConductor.overview",
+        "contents": "Open a repository folder to see what it needs from you: decisions, blockers and next actions from its runs, and whether this machine is ready.\n[Open Folder](command:vscode.openFolder)",
+        "when": "workbenchState == empty"
+      },
       {
         "view": "codeConductor.runs",
         "contents": "Open a repository folder to use Architect Code Conductor.\n[Open Folder](command:vscode.openFolder)",

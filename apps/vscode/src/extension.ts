@@ -21,7 +21,7 @@ import { runStartedAt, runSummaryMarkdown, runTitle } from './run-summary.js';
 import * as vscode from 'vscode';
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { parse } from 'yaml';
@@ -45,6 +45,8 @@ type Node = {
   expanded?: boolean;
   contextValue?: string;
   nextRefreshAt?: number;
+  /** A run row's displayed decision, shared with the Overview. */
+  decision?: string;
 };
 type CapabilitySurface = { kind?: string; identifiers?: string[]; commands?: string[]; command?: string; interactive?: boolean; machine_execution?: boolean; requires_local_client?: boolean; enabled_by_default?: boolean };
 type HarnessCapability = { provider?: string; sign_in?: unknown; command_candidates?: string[]; primary_specializations?: string[]; preferred_execution_surface?: string; native_capabilities?: string[]; surfaces?: Record<string, CapabilitySurface> };
@@ -69,6 +71,8 @@ class ConductorItem extends vscode.TreeItem {
     this.iconPath = new vscode.ThemeIcon(node.icon ?? 'circle-outline', node.color ? new vscode.ThemeColor(node.color) : undefined);
     this.command = node.command;
     this.contextValue = node.contextValue;
+    // The state is always in words: a screen reader hears the label and the description, never only an icon or a colour.
+    this.accessibilityInformation = { label: node.description ? `${node.label}, ${node.description}` : node.label };
   }
 }
 
@@ -241,7 +245,7 @@ function runNode(runId: string): Node {
     label: runTitle(manifest),
     description: `${printable(decision, 40)} · ${runStartedAt(runId).slice(5, 16)}`,
     tooltip: markdown(`**${printable(runId, 80)}** · risk ${printable(manifest.task.risk, 8)} · ${runStartedAt(runId)}\n\n${printable(manifest.task.objective, 600, false)}\n\n${printable(manifest.mergeDecision?.rationale ?? (decision === 'planned' ? 'Planned only; nothing was executed.' : 'Execution observed; no final decision recorded.'), 600, false)}\n\nClick for the full summary.`),
-    ...decisionLook(decision), command: open, children, contextValue: 'run', nextRefreshAt: nextProgressExpiry(manifest, events),
+    ...decisionLook(decision), command: open, children, contextValue: 'run', decision, nextRefreshAt: nextProgressExpiry(manifest, events),
   };
 }
 
@@ -259,7 +263,7 @@ function runNodes(): Node[] {
       ...(unavailable ? [{ label: 'Unassociated or unavailable records', description: String(unavailable), icon: 'info', tooltip: 'Missing repository association, malformed or unreadable local records are excluded. Inspect global records explicitly with the CLI; none are assigned by guessing task text.' }] : []),
       ...(entries.length > 1000 ? [{ label: 'Run scan limited', description: 'latest 1,000 local records', icon: 'info', tooltip: 'Only the newest 1,000 local record directories were scanned. Use CLI run retention/lookup for older records.' }] : []),
     ];
-  } catch { return [...rows, { label: 'Run store unavailable', icon: 'warning', tooltip: 'Local run records could not be listed. Check the run-store directory permissions, then Refresh Runs.' }]; }
+  } catch { return [...rows, { label: 'Run store unavailable', icon: 'warning', contextValue: 'runStoreError', tooltip: 'Local run records could not be listed. Check the run-store directory permissions, then Refresh Runs.' }]; }
 
 }
 
@@ -438,6 +442,74 @@ function policyNodes(root: string | undefined): Node[] {
     { label: 'Billing', description: billingSeparate ? 'separately billed API allowed' : 'subscriptions only', tooltip: `Policy: ${printable(capabilities?.defaults?.billing_policy ?? 'subscription_first', 40)}. ${billingSeparate ? 'Separately billed API execution is enabled.' : 'Separately billed API execution is disabled; official clients run on their subscriptions.'}`, icon: billingSeparate ? 'warning' : 'credit-card', color: billingSeparate ? 'charts.yellow' : undefined, command: openFile(root, 'config/capabilities.yaml', 'Open capabilities') },
     { label: 'Decisions', description: 'ADRs and the decision register', tooltip: 'docs/DECISIONS.md, when this repository has one.', icon: 'book', command: { command: 'codeConductor.openDecisions', title: 'Open decision register' } },
   ];
+}
+
+// ---------------------------------------------------------------- Overview
+
+const NEEDS_YOU_LIMIT = 5;
+const ATTENTION: Record<string, string> = { blocked: 'Blocked', human_required: 'Needs your decision', changes_required: 'Changes required', incomplete: 'Incomplete' };
+
+/**
+ * The first view: what the selected repository needs from you. It is built from the same rows
+ * the Runs, Workstation and Policy views show, so the views cannot disagree. Every state is
+ * spelled out in words, never by colour or icon alone, and the label carries the gist so a
+ * narrow sidebar keeps the meaning when the description is cut off. Rows only open, select or
+ * perform what the other views already offer; none of them approves anything.
+ */
+function overviewNodes(root: string | undefined, runs: readonly Node[], discovery?: LocalDiscovery): Node[] {
+  const select: vscode.Command = { command: 'codeConductor.selectWorkspace', title: 'Select repository' };
+  const several = (vscode.workspace.workspaceFolders?.length ?? 0) > 1;
+  if (!root) return several ? [{ label: 'Select a repository', description: 'needed before anything else', icon: 'folder', tooltip: 'This workspace has several folders. Choose the repository Architect Code Conductor works on; every view then follows it.', command: select }] : [];
+  const trusted = vscode.workspace.isTrusted;
+  const name = printable(basename(root), 60);
+  const repository: Node = trusted
+    ? { label: `Repository: ${name}`, description: 'trusted', icon: 'repo', tooltip: `${printable(root, 300)}\n\nTrusted workspace: clients can be discovered and tasks can run. Consequential actions still ask for approval in a terminal.`, ...(several ? { command: select } : {}) }
+    : { label: `Repository: ${name}`, description: 'Restricted Mode · trust it to run tasks', icon: 'lock', color: 'charts.yellow', tooltip: 'Restricted Mode: recorded runs stay readable, but Architect Code Conductor discovers no clients, reads no repository policy and starts no process. Trust the workspace to continue.', command: { command: 'workbench.trust.manage', title: 'Manage Workspace Trust' } };
+
+  const recorded = runs.filter((node) => node.contextValue === 'run');
+  const items: Node[] = runs.filter((node) => node.contextValue === 'runStoreError');
+  for (const run of recorded) {
+    const decision = run.decision ?? 'unknown';
+    const reason = ATTENTION[decision] ?? (['ready', 'planned'].includes(decision) ? undefined : `Decision ${printable(decision, 40)}`);
+    if (reason) items.push({ label: `${reason}: ${run.label}`, description: 'open the run summary', icon: run.icon, color: run.color, tooltip: run.tooltip, command: run.command });
+    for (const action of (run.children ?? []).filter((child) => child.command?.command === 'codeConductor.performAction')) {
+      items.push({ label: action.label, description: `${action.description ? `${action.description} · ` : ''}${run.label}`, icon: action.icon, color: action.color, tooltip: action.tooltip, command: action.command });
+    }
+  }
+  const shown = items.slice(0, NEEDS_YOU_LIMIT);
+  if (items.length > shown.length) shown.push({ label: `${items.length - shown.length} more in Runs`, description: 'newest run first', icon: 'ellipsis', tooltip: `The overview lists the first ${NEEDS_YOU_LIMIT} items, newest run first. Every run and its next actions are in the Runs view.` });
+  if (!recorded.length && !items.length) shown.push({ label: 'Plan your first task', description: 'no runs yet · planning executes nothing', icon: 'add', tooltip: 'A run plans the roles a task needs, isolates the change in a worktree, has it reviewed, runs the deterministic gates and records the evidence. Planning starts no client.', command: { command: 'codeConductor.plan', title: 'Plan a task' } });
+  else if (!items.length) shown.push({ label: 'Nothing needs you', description: `${recorded.length} recent run(s) checked`, icon: 'check', tooltip: 'No recent run of this repository has a next action, a blocker or a missing decision. The Runs view lists them all.' });
+  const needsYou: Node = { label: 'Needs you', description: items.length ? `${items.length} item(s)` : 'nothing now', icon: 'bell', expanded: true, children: shown, tooltip: 'Decisions, blockers and next actions from the recent runs of this repository, newest run first.' };
+
+  const latest = recorded[0];
+  const latestRun: Node[] = latest ? [{ label: `Latest run: ${latest.label}`, description: printable(latest.decision ?? 'unknown', 40), icon: latest.icon, color: latest.color, tooltip: latest.tooltip, command: latest.command }] : [];
+
+  let workstation: Node;
+  if (!trusted) workstation = { label: 'Workstation: not checked', description: 'Restricted Mode', icon: 'lock', tooltip: 'Clients and tools are discovered only in a trusted workspace.' };
+  else if (!discovery) workstation = { label: 'Workstation: not discovered yet', description: 'use Refresh in Workstation', icon: 'question', tooltip: 'No local discovery is recorded for this workspace yet. Refresh in the Workstation view looks for clients and tools; it starts no AI client.' };
+  else {
+    const missing = toolNodes(discovery).filter((tool) => tool.icon === 'error');
+    const installed = clientNodes(root, discovery).filter((client) => client.icon === 'pass').length;
+    workstation = {
+      label: missing.length ? `Workstation: ${missing.length} required tool(s) missing` : 'Workstation: required tools found',
+      description: `${installed} AI client(s) installed`,
+      icon: missing.length ? 'error' : 'pass', color: missing.length ? 'testing.iconFailed' : undefined,
+      ...(missing.length ? { children: missing, expanded: true } : {}),
+      tooltip: 'From the last local discovery. Installed does not mean signed in or trusted: Doctor checks that.',
+    };
+  }
+
+  let policy: Node;
+  if (!trusted) policy = { label: 'Policy: not read', description: 'Restricted Mode', icon: 'lock', tooltip: 'Repository policy is read only in a trusted workspace.' };
+  else {
+    const nodes = policyNodes(root);
+    const billing = nodes.find((node) => node.label === 'Billing');
+    const roles = nodes.find((node) => node.label === 'Roles')?.children?.length ?? 0;
+    const risks = nodes.find((node) => node.label === 'Risk classes')?.children?.length ?? 0;
+    policy = { label: `Policy: ${billing?.description ?? 'billing unknown'}`, description: `${roles} role(s) · ${risks} risk class(es)`, icon: billing?.icon ?? 'law', color: billing?.color, tooltip: billing?.tooltip ?? 'Roles, risk classes and billing are in the Policy view.', command: billing?.command };
+  }
+  return [repository, needsYou, ...latestRun, workstation, policy];
 }
 
 // ---------------------------------------------------------------- Startup, commands
@@ -739,6 +811,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const packs = new PackInventoryProvider();
   const evidence = new EvidenceProvider();
   const providers = {
+    overview: new ConductorProvider(() => overviewNodes(root(), runRows, context.workspaceState.get<LocalDiscovery>(STARTUP_DISCOVERY_KEY))),
     runs: new ConductorProvider(() => runRows),
     workstation: new ConductorProvider(() => {
       const selectedRoot = root();
@@ -762,6 +835,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     policy: new ConductorProvider(() => policyNodes(root())),
   };
   context.subscriptions.push(
+    vscode.window.registerTreeDataProvider('codeConductor.overview', providers.overview),
     vscode.window.registerTreeDataProvider('codeConductor.runs', providers.runs),
     vscode.window.registerTreeDataProvider('codeConductor.workstation', providers.workstation),
     vscode.window.registerTreeDataProvider('codeConductor.policy', providers.policy),
