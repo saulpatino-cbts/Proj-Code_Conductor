@@ -302,7 +302,7 @@
       },
       {
         "view": "codeConductor.runs",
-        "contents": "No runs yet. A run plans the roles a task needs, isolates the change in a worktree, has it reviewed, runs the deterministic gates and records the evidence.\n[Plan a Task](command:codeConductor.plan)\n\nExecuting a run happens in a terminal with `ccon run \u2026 --execute`, where each consequential step asks for your approval.",
+        "contents": "No runs yet. A run plans the roles a task needs, isolates the change in a worktree, has it reviewed, runs the deterministic gates and records the evidence.\n[Plan a Task](command:codeConductor.plan)\n\nExecuting a run happens in a terminal with ccon run \u2026 --execute, where each consequential step asks for your approval.",
         "when": "workbenchState != empty && !codeConductor.hasRuns"
       },
       {

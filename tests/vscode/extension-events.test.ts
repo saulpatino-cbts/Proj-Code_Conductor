@@ -657,26 +657,29 @@ describe('extension task, evidence and knowledge events', () => {
     writeFileSync(join(runPath, 'manifest.json'), JSON.stringify({ ...run, results: [awaitingResult] }));
     await host.commands.get('codeConductor.refreshRuns')!();
     const shown = overview();
-    expect(shown.map((node: any) => node.label.split(':')[0])).toEqual(['Repository', 'Needs you', 'Latest run', 'Workstation', 'Policy']);
+    // The one-line summaries come first, so a long Needs you list cannot hide them.
+    expect(shown.map((node: any) => node.label.split(':')[0])).toEqual(['Repository', 'Workstation', 'Policy', 'Needs you', 'Latest run']);
     expect(shown[0]).toMatchObject({ label: 'Repository: repository', description: 'trusted' });
     expect(shown[0].command).toBeUndefined();
     const recorded = rows().find((node: any) => node.contextValue === 'run');
     expect(recorded.decision).toBe('incomplete');
-    const needs = shown[1];
+    const needs = shown[3];
     expect(needs.expanded).toBe(true);
-    // The state leads the label, so it survives a narrow sidebar; the row opens the run summary.
-    expect(needs.children[0]).toMatchObject({ label: `Incomplete: ${recorded.label}`, command: { command: 'codeConductor.openRun', arguments: [run.runId] } });
+    // The run leads the label, so two runs in the same state stay distinct in a narrow sidebar;
+    // the state is in the description, which the screen-reader label includes.
+    expect(needs.children[0]).toMatchObject({ label: recorded.label, description: 'Incomplete · open the run summary', command: { command: 'codeConductor.openRun', arguments: [run.runId] } });
+    expect(host.trees.get('codeConductor.overview').getChildren()[3].node.children[0].label).toBe(recorded.label);
     // The same next actions as the run's own rows, naming the run.
     const actions = recorded.children.filter((node: any) => node.command?.command === 'codeConductor.performAction');
     expect(actions.length).toBeGreaterThan(0);
     const listed = needs.children.filter((node: any) => node.command?.command === 'codeConductor.performAction');
     expect(listed.map((node: any) => node.command)).toEqual(actions.slice(0, 4).map((node: any) => node.command));
     expect(listed[0].description).toContain(recorded.label);
-    expect(shown[2]).toMatchObject({ description: 'incomplete', command: { command: 'codeConductor.openRun', arguments: [run.runId] } });
-    expect(shown[4].label).toMatch(/^Policy: (subscriptions only|separately billed API allowed)$/);
-    expect(shown[4].description).toMatch(/^\d+ role\(s\) · \d+ risk class\(es\)$/);
+    expect(shown[4]).toMatchObject({ description: 'incomplete', command: { command: 'codeConductor.openRun', arguments: [run.runId] } });
+    expect(shown[2].label).toMatch(/^Policy: (subscriptions only|separately billed API allowed)$/);
+    expect(shown[2].description).toMatch(/^\d+ role\(s\) · \d+ risk class\(es\)$/);
     // A screen reader hears the state in words, not only the icon.
-    const item = host.trees.get('codeConductor.overview').getChildren()[1];
+    const item = host.trees.get('codeConductor.overview').getChildren()[3];
     expect(item.accessibilityInformation).toEqual({ label: `Needs you, ${needs.description}` });
   });
 
@@ -689,7 +692,7 @@ describe('extension task, evidence and knowledge events', () => {
       writeFileSync(join(temp, 'home/runs', id, 'events.jsonl'), JSON.stringify({ runId: id, assignmentId: 'A', type: 'assignment.started', at: new Date().toISOString() }) + '\n');
     }
     await host.commands.get('codeConductor.refreshRuns')!();
-    const needs = overview()[1];
+    const needs = overview().find((node: any) => node.label === 'Needs you');
     const total = rows().filter((node: any) => node.contextValue === 'run').flatMap((node: any) => [node, ...node.children.filter((child: any) => child.command?.command === 'codeConductor.performAction')]).length;
     expect(total).toBeGreaterThan(5);
     expect(needs.description).toBe(`${total} item(s)`);
@@ -713,8 +716,8 @@ describe('extension task, evidence and knowledge events', () => {
     rmSync(runPath, { recursive: true, force: true });
     await host.commands.get('codeConductor.refreshRuns')!();
     shown = overview();
-    expect(shown.map((node: any) => node.label.split(':')[0])).toEqual(['Repository', 'Needs you', 'Workstation', 'Policy']);
-    expect(shown[1].children).toEqual([expect.objectContaining({ label: 'Plan your first task', command: expect.objectContaining({ command: 'codeConductor.plan' }) })]);
+    expect(shown.map((node: any) => node.label.split(':')[0])).toEqual(['Repository', 'Workstation', 'Policy', 'Needs you']);
+    expect(shown[3].children).toEqual([expect.objectContaining({ label: 'Plan your first task', command: expect.objectContaining({ command: 'codeConductor.plan' }) })]);
     host.folders = [];
     expect(overview()).toEqual([]);
   });

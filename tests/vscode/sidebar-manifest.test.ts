@@ -17,4 +17,11 @@ describe('sidebar first-use guidance', () => {
     expect(welcome?.contents).toContain('[Open Folder](command:vscode.openFolder)');
     expect(welcome?.contents).toContain('repository');
   });
+
+  it('writes welcome text VS Code renders as written: links only, no code spans', () => {
+    // A welcome view renders [text](command:...) links but shows backticks literally.
+    const welcomes = manifest.contributes?.viewsWelcome ?? [];
+    expect(welcomes.length).toBeGreaterThan(0);
+    for (const welcome of welcomes) expect(welcome.contents, welcome.view).not.toContain('`');
+  });
 });

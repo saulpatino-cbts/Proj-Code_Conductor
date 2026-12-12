@@ -4,7 +4,7 @@ All notable Code Conductor changes are recorded here. The project follows a pre-
 
 ## Unreleased
 
-- Open the sidebar on a new **Overview** (#138): the repository and its trust state, **Needs you** (each recent run's blocker or missing decision and its next actions, newest first, the first five), the latest run, and one-line workstation and policy summaries. First use, Restricted Mode and multi-root workspaces each say what to do. Labels lead with the state for narrow sidebars, and every row in every view now gives screen readers its label and state in words. Second Brain is out of scope (#137).
+- Open the sidebar on a new **Overview** (#138): the repository and its trust state, one-line workstation and policy summaries, **Needs you** (each recent run's blocker or missing decision and its next actions, newest first, the first five) and the latest run. First use, Restricted Mode and multi-root workspaces each say what to do. A run's row leads with the run and puts its state after it, so runs stay distinct in a narrow sidebar, and every row in every view now gives screen readers its label and state in words. Second Brain is out of scope (#137). The Runs welcome no longer shows literal backticks around `ccon run … --execute`.
 
 - Ignore keys pressed before a terminal approval question appears (#230). The Enter that chose **Continue in terminal** in VS Code could reach the new terminal and be read as an empty answer, which denied the apply 0.3 seconds after the prompt appeared, before anyone could read it. Input that arrives before the question is shown is now discarded; Ctrl-C, Ctrl-D and end of input still deny. A denial now says why: "Denied: no confirmation code was entered." or "Denied: that was not the confirmation code."
 

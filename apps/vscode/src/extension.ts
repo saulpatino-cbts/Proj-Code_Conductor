@@ -452,9 +452,11 @@ const ATTENTION: Record<string, string> = { blocked: 'Blocked', human_required: 
 /**
  * The first view: what the selected repository needs from you. It is built from the same rows
  * the Runs, Workstation and Policy views show, so the views cannot disagree. Every state is
- * spelled out in words, never by colour or icon alone, and the label carries the gist so a
- * narrow sidebar keeps the meaning when the description is cut off. Rows only open, select or
- * perform what the other views already offer; none of them approves anything.
+ * spelled out in words, never by colour or icon alone. A run's row leads with the run, so two
+ * runs in the same state stay distinct in a narrow sidebar; the state follows in the description
+ * and in the screen-reader label. The one-line summaries come before Needs you, so a long list
+ * cannot push them out of sight. Rows only open, select or perform what the other views already
+ * offer; none of them approves anything.
  */
 function overviewNodes(root: string | undefined, runs: readonly Node[], discovery?: LocalDiscovery): Node[] {
   const select: vscode.Command = { command: 'codeConductor.selectWorkspace', title: 'Select repository' };
@@ -471,7 +473,7 @@ function overviewNodes(root: string | undefined, runs: readonly Node[], discover
   for (const run of recorded) {
     const decision = run.decision ?? 'unknown';
     const reason = ATTENTION[decision] ?? (['ready', 'planned'].includes(decision) ? undefined : `Decision ${printable(decision, 40)}`);
-    if (reason) items.push({ label: `${reason}: ${run.label}`, description: 'open the run summary', icon: run.icon, color: run.color, tooltip: run.tooltip, command: run.command });
+    if (reason) items.push({ label: run.label, description: `${reason} · open the run summary`, icon: run.icon, color: run.color, tooltip: run.tooltip, command: run.command });
     for (const action of (run.children ?? []).filter((child) => child.command?.command === 'codeConductor.performAction')) {
       items.push({ label: action.label, description: `${action.description ? `${action.description} · ` : ''}${run.label}`, icon: action.icon, color: action.color, tooltip: action.tooltip, command: action.command });
     }
@@ -509,7 +511,7 @@ function overviewNodes(root: string | undefined, runs: readonly Node[], discover
     const risks = nodes.find((node) => node.label === 'Risk classes')?.children?.length ?? 0;
     policy = { label: `Policy: ${billing?.description ?? 'billing unknown'}`, description: `${roles} role(s) · ${risks} risk class(es)`, icon: billing?.icon ?? 'law', color: billing?.color, tooltip: billing?.tooltip ?? 'Roles, risk classes and billing are in the Policy view.', command: billing?.command };
   }
-  return [repository, needsYou, ...latestRun, workstation, policy];
+  return [repository, workstation, policy, needsYou, ...latestRun];
 }
 
 // ---------------------------------------------------------------- Startup, commands
