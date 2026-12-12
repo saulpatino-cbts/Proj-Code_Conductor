@@ -51,7 +51,8 @@ describe('terminal approver', () => {
     expect(io.chunks()[0]).toBe(`\n${approvalLeadIn(2)}\n`);
     expect(describeApprovalRequests(requests)).not.toContain('need your approval');
     expect(first).toContain('2 action(s) need your approval');
-    expect(first).toContain('Shift+Alt+F2');
+    // VS Code's default for Accessible View: Alt+F2, and Shift+Alt+F2 on Linux (Alt+F2 alone does nothing there on some desktops).
+    expect(first).toContain('Alt+F2 (Shift+Alt+F2 on Linux)');
     expect(first).not.toContain(code);
     // Short enough to be read in full by VS Code's terminal announcement (about 1,000 characters).
     expect(first.length).toBeLessThan(300);

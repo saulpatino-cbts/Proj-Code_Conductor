@@ -340,7 +340,8 @@ export async function auditRepositoryReadOnly(repository: string): Promise<{ sta
     for (const name of ['apm-home', 'cache', 'temp']) mkdirSync(join(scratch, name), { mode: 0o700 });
     const policy = join(scratch, 'apm-policy.yml');
     writeFileSync(policy, POLICY, { mode: 0o600 });
-    const sandbox = ['--ro-bind', '/', '/', '--tmpfs', homedir(), '--bind', scratch, scratch, '--unshare-user', '--unshare-pid', '--die-with-parent', '--new-session', '--proc', '/proc', '--dev', '/dev', '--chdir', root, '--', apm];
+    // The home tmpfs would hide a repository under the home folder, so mount it back, read-only, after it.
+    const sandbox = ['--ro-bind', '/', '/', '--tmpfs', homedir(), '--ro-bind', root, root, '--bind', scratch, scratch, '--unshare-user', '--unshare-pid', '--die-with-parent', '--new-session', '--proc', '/proc', '--dev', '/dev', '--chdir', root, '--', apm];
     const execute = (args: string[], timeoutMs: number) => runIsolated(bwrap, [...sandbox, ...args], { cwd: root, env: previewEnvironment(scratch), timeoutMs, maxBytes: LIMIT });
     const version = await execute(['--version'], 5000);
     if (!succeeded(version) || !reportsSupportedApm(version.stdout)) throw previewFailure('version', version);
