@@ -174,8 +174,13 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   requires each command to be registered, contributed and to produce a visible result, and
   each inert leaf to explain itself. The Marketplace 0.2.0 package passed the 12-check
   installed-VSIX smoke on Linux (VS Code 1.150.0) after a clean-machine watcher fix
-  ([evidence](validation/2026-12-10-marketplace-vsix-smoke.md)). Remaining: Windows host
-  evidence and a real click-through.
+  ([evidence](validation/2026-12-10-marketplace-vsix-smoke.md)). A keyboard click-through of
+  an installed VSIX on Windows 11 ARM64 on 2026-12-12 passed task-end refresh, repository
+  isolation, read-only packaged defaults, keyboard row actions and no process at activation.
+  It also found and fixed a first run from a terminal staying hidden on a clean machine
+  ([evidence](validation/2026-12-12-windows-vsix-clickthrough.md)). Remaining: a failed or
+  cancelled task, the Refresh buttons, Restricted Mode and multi-root in a real window, and
+  Doctor client states.
 - [#140](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/140): remaining
   orchestration UX acceptance, source-linked evidence and desktop validation.
 - [#142](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/142): full APM
