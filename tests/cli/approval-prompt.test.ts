@@ -18,7 +18,16 @@ function terminal(tty = true): { input: Tty; output: Tty; written: () => string;
   output.on('data', (chunk: Buffer) => { text += chunk.toString('utf8'); chunks.push(chunk.toString('utf8')); });
   return { input, output, written: () => text, chunks: () => chunks };
 }
-const answerAfterPrompt = (io: ReturnType<typeof terminal>, answer: string): void => { setTimeout(() => io.input.write(`${answer}\n`), 10); };
+/** Types the answer once the confirmation question is on screen; earlier input is discarded. */
+const afterPrompt = (io: ReturnType<typeof terminal>, act: () => void): void => {
+  const watch = (chunk: Buffer): void => {
+    if (!chunk.toString('utf8').includes('anything else denies')) return;
+    io.output.off('data', watch);
+    setTimeout(act, 10);
+  };
+  io.output.on('data', watch);
+};
+const answerAfterPrompt = (io: ReturnType<typeof terminal>, answer: string): void => afterPrompt(io, () => io.input.write(`${answer}\n`));
 
 describe('terminal approver', () => {
   it('cannot approve from a non-interactive process', async () => {
@@ -69,11 +78,37 @@ describe('terminal approver', () => {
     await expect(new TerminalApprover(io.input, io.output).decide([request])).resolves.toMatchObject({ approved: false });
   });
 
-  it('cannot be answered by input typed before the prompt appeared', async () => {
+  it.each(['approve\n', '\n', '\r', 'no\n'])('discards %j typed before the prompt appeared; only an answer typed afterwards counts (#230)', async (early) => {
     const io = terminal();
-    // Typed while a provider was still running, before this request existed.
-    io.input.write('approve\n');
+    // Typed while a provider was still running, or the Enter that chose "Continue in terminal".
+    io.input.write(early);
+    answerAfterPrompt(io, confirmationCode([request]));
+    await expect(new TerminalApprover(io.input, io.output).decide([request])).resolves.toEqual({ approved: true, approver: 'interactive-terminal' });
+    expect(io.written()).not.toContain('Denied');
+  });
+
+  it('discards a bare Enter that arrives while the requests are being shown (#230)', async () => {
+    const io = terminal();
+    setTimeout(() => io.input.write('\n'), 10);
+    answerAfterPrompt(io, confirmationCode([request]));
+    await expect(new TerminalApprover(io.input, io.output).decide([request])).resolves.toMatchObject({ approved: true });
+  });
+
+  it('never approves from input typed before the prompt, even the right code', async () => {
+    const io = terminal();
+    io.input.write(`${confirmationCode([request])}\n`);
+    answerAfterPrompt(io, 'no');
+    await expect(new TerminalApprover(io.input, io.output).decide([request])).resolves.toEqual({ approved: false, approver: 'interactive-terminal' });
+  });
+
+  it.each([
+    ['', 'Denied: no confirmation code was entered.'],
+    ['approve', 'Denied: that was not the confirmation code.'],
+  ])('says why when the answer %j denies', async (answer, reason) => {
+    const io = terminal();
+    answerAfterPrompt(io, answer);
     await expect(new TerminalApprover(io.input, io.output).decide([request])).resolves.toMatchObject({ approved: false });
+    expect(io.written().trimEnd().split('\n').at(-1)).toBe(reason);
   });
 
   it.each([
@@ -81,9 +116,12 @@ describe('terminal approver', () => {
     ['Ctrl-C', (io: ReturnType<typeof terminal>) => io.input.write(String.fromCharCode(3))],
     ['Ctrl-D', (io: ReturnType<typeof terminal>) => io.input.write(String.fromCharCode(4))],
   ])('treats %s as a denial instead of hanging or failing the run', async (_label, interrupt) => {
-    const io = terminal();
-    setTimeout(() => interrupt(io), 10);
-    await expect(new TerminalApprover(io.input, io.output).decide([request])).resolves.toMatchObject({ approved: false });
+    // Once while the requests are shown, once at the question.
+    for (const when of ['early', 'at the prompt']) {
+      const io = terminal();
+      if (when === 'early') setTimeout(() => interrupt(io), 10); else afterPrompt(io, () => interrupt(io));
+      await expect(new TerminalApprover(io.input, io.output).decide([request])).resolves.toMatchObject({ approved: false });
+    }
   });
 
   it('neutralizes control, bidirectional and zero-width characters in displayed values', () => {

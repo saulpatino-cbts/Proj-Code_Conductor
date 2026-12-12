@@ -4,6 +4,8 @@ All notable Code Conductor changes are recorded here. The project follows a pre-
 
 ## Unreleased
 
+- Ignore keys pressed before a terminal approval question appears (#230). The Enter that chose **Continue in terminal** in VS Code could reach the new terminal and be read as an empty answer, which denied the apply 0.3 seconds after the prompt appeared, before anyone could read it. Input that arrives before the question is shown is now discarded; Ctrl-C, Ctrl-D and end of input still deny. A denial now says why: "Denied: no confirmation code was entered." or "Denied: that was not the confirmation code."
+
 - Offer **Preview pack projections**, **Plan pack install** and **Apply a saved plan** when VS Code on Windows opens the repository in WSL (#142). They ran only without a remote connection, so on Windows they were refused everywhere. With WSL, the extension, APM, bubblewrap and the approval terminal run inside the Linux distribution, as on local Linux. SSH, Dev Containers, Codespaces and other remotes are still refused. This lets the NVDA click-through use the Windows VS Code window a screen-reader user actually has.
 
 - Fix **Apply a saved plan** in a repository inside the home folder (#142). After writing, the native `apm audit` runs in a sandbox that hides the home folder, and the repository was never mounted back, so the audit could not start and every apply was rolled back ("Linux sandbox/namespace setup failed"). The repository is now mounted read-only inside the sandbox. Found in the NVDA click-through on VS Code 1.150 connected to WSL; the rollback restored every file.
