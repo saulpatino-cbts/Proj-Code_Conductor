@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,7 +6,7 @@ import { stringify } from 'yaml';
 import { createHash } from 'node:crypto';
 vi.mock('@code-conductor/core/processes', async (original) => ({ ...await original<typeof import('@code-conductor/core/processes')>(), resolveExecutable: vi.fn((name: string) => ({ path: `/tools/${name}` })), runIsolated: vi.fn() }));
 import { runIsolated } from '@code-conductor/core/processes';
-import { PREVIEW_PACKS, previewPacks, stagedNativeInstall } from '../../packages/apm-adapter/src/projection-preview.js';
+import { auditRepositoryReadOnly, PREVIEW_PACKS, previewPacks, stagedNativeInstall } from '../../packages/apm-adapter/src/projection-preview.js';
 import { REVIEWED_PACK_PINS } from '../../packages/apm-adapter/src/pins.js';
 const run = vi.mocked(runIsolated);
 const roots: string[] = [];
@@ -45,6 +45,20 @@ describe.skipIf(process.platform !== 'linux')('explicit native preview sandbox',
     expect(options.env).not.toHaveProperty('OPENAI_API_KEY'); expect(options.env).not.toHaveProperty('GIT_CONFIG_COUNT');
     expect(options.env?.TMPDIR).not.toContain(options.cwd);
     expect(existsSync(options.cwd)).toBe(false);
+    expect(readdirSync(join(home, 'tmp'))).toEqual([]); expect(readdirSync(repository)).toEqual([]);
+  });
+  it('audits the repository through a read-only mount placed after the hidden home', async () => {
+    const root = realpathSync(repository);
+    await expect(auditRepositoryReadOnly(repository)).resolves.toMatchObject({ status: 0, passed: true });
+    const [, args, options] = run.mock.calls[1]!;
+    const sandbox = args.slice(0, args.indexOf('--'));
+    const tmpfs = sandbox.indexOf('--tmpfs');
+    const mount = sandbox.findIndex((arg, index) => index > tmpfs && arg === '--ro-bind' && sandbox[index + 1] === root);
+    expect(tmpfs).toBeGreaterThan(-1);
+    expect(sandbox.slice(mount, mount + 3)).toEqual(['--ro-bind', root, root]);
+    expect(sandbox.filter((_, index) => sandbox[index - 1] === '--bind')).not.toContain(root);
+    expect(sandbox.slice(sandbox.indexOf('--chdir'), sandbox.indexOf('--chdir') + 2)).toEqual(['--chdir', root]);
+    expect(options.cwd).toBe(root);
     expect(readdirSync(join(home, 'tmp'))).toEqual([]); expect(readdirSync(repository)).toEqual([]);
   });
   it.each(['version', 'install', 'audit'])('fails closed after %s failure and removes private staging', async (phase) => {

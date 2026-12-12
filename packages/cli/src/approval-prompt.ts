@@ -31,7 +31,7 @@ export function confirmationCode(requests: readonly ApprovalRequest[]): string {
  * so it cannot be typed before the requests are shown.
  */
 export function approvalLeadIn(count: number): string {
-  return `Architect Code Conductor: ${count} action(s) need your approval. Review them below, then type the confirmation code shown on the last line. In VS Code, Shift+Alt+F2 opens the full output for reading.`;
+  return `Architect Code Conductor: ${count} action(s) need your approval. Review them below, then type the confirmation code shown on the last line. In VS Code, Alt+F2 (Shift+Alt+F2 on Linux) opens the full output for reading.`;
 }
 
 export function describeApprovalRequests(requests: readonly ApprovalRequest[]): string {
