@@ -463,55 +463,69 @@ function overviewNodes(root: string | undefined, runs: readonly Node[], discover
   const several = (vscode.workspace.workspaceFolders?.length ?? 0) > 1;
   if (!root) return several ? [{ label: 'Select a repository', description: 'needed before anything else', icon: 'folder', tooltip: 'This workspace has several folders. Choose the repository Architect Code Conductor works on; every view then follows it.', command: select }] : [];
   const trusted = vscode.workspace.isTrusted;
-  const name = printable(basename(root), 60);
-  const repository: Node = trusted
-    ? { label: `Repository: ${name}`, description: 'trusted', icon: 'repo', tooltip: `${printable(root, 300)}\n\nTrusted workspace: clients can be discovered and tasks can run. Consequential actions still ask for approval in a terminal.`, ...(several ? { command: select } : {}) }
-    : { label: `Repository: ${name}`, description: 'Restricted Mode · trust it to run tasks', icon: 'lock', color: 'charts.yellow', tooltip: 'Restricted Mode: recorded runs stay readable, but Architect Code Conductor discovers no clients, reads no repository policy and starts no process. Trust the workspace to continue.', command: { command: 'workbench.trust.manage', title: 'Manage Workspace Trust' } };
-
   const recorded = runs.filter((node) => node.contextValue === 'run');
-  const items: Node[] = runs.filter((node) => node.contextValue === 'runStoreError');
-  for (const run of recorded) {
-    const decision = run.decision ?? 'unknown';
-    const reason = ATTENTION[decision] ?? (['ready', 'planned'].includes(decision) ? undefined : `Decision ${printable(decision, 40)}`);
-    if (reason) items.push({ label: run.label, description: `${reason} · open the run summary`, icon: run.icon, color: run.color, tooltip: run.tooltip, command: run.command });
-    for (const action of (run.children ?? []).filter((child) => child.command?.command === 'codeConductor.performAction')) {
-      items.push({ label: action.label, description: `${action.description ? `${action.description} · ` : ''}${run.label}`, icon: action.icon, color: action.color, tooltip: action.tooltip, command: action.command });
-    }
-  }
-  const shown = items.slice(0, NEEDS_YOU_LIMIT);
-  if (items.length > shown.length) shown.push({ label: `${items.length - shown.length} more in Runs`, description: 'newest run first', icon: 'ellipsis', tooltip: `The overview lists the first ${NEEDS_YOU_LIMIT} items, newest run first. Every run and its next actions are in the Runs view.` });
-  if (!recorded.length && !items.length) shown.push({ label: 'Plan your first task', description: 'no runs yet · planning executes nothing', icon: 'add', tooltip: 'A run plans the roles a task needs, isolates the change in a worktree, has it reviewed, runs the deterministic gates and records the evidence. Planning starts no client.', command: { command: 'codeConductor.plan', title: 'Plan a task' } });
-  else if (!items.length) shown.push({ label: 'Nothing needs you', description: `${recorded.length} recent run(s) checked`, icon: 'check', tooltip: 'No recent run of this repository has a next action, a blocker or a missing decision. The Runs view lists them all.' });
-  const needsYou: Node = { label: 'Needs you', description: items.length ? `${items.length} item(s)` : 'nothing now', icon: 'bell', expanded: true, children: shown, tooltip: 'Decisions, blockers and next actions from the recent runs of this repository, newest run first.' };
-
   const latest = recorded[0];
   const latestRun: Node[] = latest ? [{ label: `Latest run: ${latest.label}`, description: printable(latest.decision ?? 'unknown', 40), icon: latest.icon, color: latest.color, tooltip: latest.tooltip, command: latest.command }] : [];
+  return [
+    overviewRepository(root, trusted, several ? select : undefined),
+    overviewWorkstation(root, trusted, discovery),
+    overviewPolicy(root, trusted),
+    overviewNeedsYou(runs, recorded),
+    ...latestRun,
+  ];
+}
 
-  let workstation: Node;
-  if (!trusted) workstation = { label: 'Workstation: not checked', description: 'Restricted Mode', icon: 'lock', tooltip: 'Clients and tools are discovered only in a trusted workspace.' };
-  else if (!discovery) workstation = { label: 'Workstation: not discovered yet', description: 'use Refresh in Workstation', icon: 'question', tooltip: 'No local discovery is recorded for this workspace yet. Refresh in the Workstation view looks for clients and tools; it starts no AI client.' };
-  else {
-    const missing = toolNodes(discovery).filter((tool) => tool.icon === 'error');
-    const installed = clientNodes(root, discovery).filter((client) => client.icon === 'pass').length;
-    workstation = {
-      label: missing.length ? `Workstation: ${missing.length} required tool(s) missing` : 'Workstation: required tools found',
-      description: `${installed} AI client(s) installed`,
-      icon: missing.length ? 'error' : 'pass', color: missing.length ? 'testing.iconFailed' : undefined,
-      ...(missing.length ? { children: missing, expanded: true } : {}),
-      tooltip: 'From the last local discovery. Installed does not mean signed in or trusted: Doctor checks that.',
-    };
-  }
+function overviewRepository(root: string, trusted: boolean, select?: vscode.Command): Node {
+  const name = printable(basename(root), 60);
+  if (!trusted) return { label: `Repository: ${name}`, description: 'Restricted Mode · trust it to run tasks', icon: 'lock', color: 'charts.yellow', tooltip: 'Restricted Mode: recorded runs stay readable, but Architect Code Conductor discovers no clients, reads no repository policy and starts no process. Trust the workspace to continue.', command: { command: 'workbench.trust.manage', title: 'Manage Workspace Trust' } };
+  return { label: `Repository: ${name}`, description: 'trusted', icon: 'repo', tooltip: `${printable(root, 300)}\n\nTrusted workspace: clients can be discovered and tasks can run. Consequential actions still ask for approval in a terminal.`, ...(select ? { command: select } : {}) };
+}
 
-  let policy: Node;
-  if (!trusted) policy = { label: 'Policy: not read', description: 'Restricted Mode', icon: 'lock', tooltip: 'Repository policy is read only in a trusted workspace.' };
-  else {
-    const nodes = policyNodes(root);
-    const billing = nodes.find((node) => node.label === 'Billing');
-    const roles = nodes.find((node) => node.label === 'Roles')?.children?.length ?? 0;
-    const risks = nodes.find((node) => node.label === 'Risk classes')?.children?.length ?? 0;
-    policy = { label: `Policy: ${billing?.description ?? 'billing unknown'}`, description: `${roles} role(s) · ${risks} risk class(es)`, icon: billing?.icon ?? 'law', color: billing?.color, tooltip: billing?.tooltip ?? 'Roles, risk classes and billing are in the Policy view.', command: billing?.command };
+/** Why a run needs you, in words, or undefined when it does not. */
+function attentionReason(decision = 'unknown'): string | undefined {
+  if (ATTENTION[decision]) return ATTENTION[decision];
+  return ['ready', 'planned'].includes(decision) ? undefined : `Decision ${printable(decision, 40)}`;
+}
+
+/** A run's row in Needs you, when it needs you, followed by its next actions. */
+function attentionItems(run: Node): Node[] {
+  const reason = attentionReason(run.decision);
+  const items: Node[] = reason ? [{ label: run.label, description: `${reason} · open the run summary`, icon: run.icon, color: run.color, tooltip: run.tooltip, command: run.command }] : [];
+  for (const action of (run.children ?? []).filter((child) => child.command?.command === 'codeConductor.performAction')) {
+    const description = action.description ? `${action.description} · ${run.label}` : run.label;
+    items.push({ label: action.label, description, icon: action.icon, color: action.color, tooltip: action.tooltip, command: action.command });
   }
-  return [repository, workstation, policy, needsYou, ...latestRun];
+  return items;
+}
+
+function overviewNeedsYou(runs: readonly Node[], recorded: readonly Node[]): Node {
+  const items: Node[] = [...runs.filter((node) => node.contextValue === 'runStoreError'), ...recorded.flatMap(attentionItems)];
+  const shown = items.slice(0, NEEDS_YOU_LIMIT);
+  if (items.length > shown.length) shown.push({ label: `${items.length - shown.length} more in Runs`, description: 'newest run first', icon: 'ellipsis', tooltip: `The overview lists the first ${NEEDS_YOU_LIMIT} items, newest run first. Every run and its next actions are in the Runs view.` });
+  if (!items.length) shown.push(recorded.length
+    ? { label: 'Nothing needs you', description: `${recorded.length} recent run(s) checked`, icon: 'check', tooltip: 'No recent run of this repository has a next action, a blocker or a missing decision. The Runs view lists them all.' }
+    : { label: 'Plan your first task', description: 'no runs yet · planning executes nothing', icon: 'add', tooltip: 'A run plans the roles a task needs, isolates the change in a worktree, has it reviewed, runs the deterministic gates and records the evidence. Planning starts no client.', command: { command: 'codeConductor.plan', title: 'Plan a task' } });
+  return { label: 'Needs you', description: items.length ? `${items.length} item(s)` : 'nothing now', icon: 'bell', expanded: true, children: shown, tooltip: 'Decisions, blockers and next actions from the recent runs of this repository, newest run first.' };
+}
+
+function overviewWorkstation(root: string, trusted: boolean, discovery?: LocalDiscovery): Node {
+  if (!trusted) return { label: 'Workstation: not checked', description: 'Restricted Mode', icon: 'lock', tooltip: 'Clients and tools are discovered only in a trusted workspace.' };
+  if (!discovery) return { label: 'Workstation: not discovered yet', description: 'use Refresh in Workstation', icon: 'question', tooltip: 'No local discovery is recorded for this workspace yet. Refresh in the Workstation view looks for clients and tools; it starts no AI client.' };
+  const missing = toolNodes(discovery).filter((tool) => tool.icon === 'error');
+  const installed = clientNodes(root, discovery).filter((client) => client.icon === 'pass').length;
+  const description = `${installed} AI client(s) installed`;
+  const tooltip = 'From the last local discovery. Installed does not mean signed in or trusted: Doctor checks that.';
+  if (!missing.length) return { label: 'Workstation: required tools found', description, icon: 'pass', tooltip };
+  return { label: `Workstation: ${missing.length} required tool(s) missing`, description, icon: 'error', color: 'testing.iconFailed', children: missing, expanded: true, tooltip };
+}
+
+function overviewPolicy(root: string, trusted: boolean): Node {
+  if (!trusted) return { label: 'Policy: not read', description: 'Restricted Mode', icon: 'lock', tooltip: 'Repository policy is read only in a trusted workspace.' };
+  const nodes = policyNodes(root);
+  const count = (label: string) => nodes.find((node) => node.label === label)?.children?.length ?? 0;
+  const billing = nodes.find((node) => node.label === 'Billing');
+  if (!billing) return { label: 'Policy: billing unknown', description: `${count('Roles')} role(s) · ${count('Risk classes')} risk class(es)`, icon: 'law', tooltip: 'Roles, risk classes and billing are in the Policy view.' };
+  return { label: `Policy: ${billing.description}`, description: `${count('Roles')} role(s) · ${count('Risk classes')} risk class(es)`, icon: billing.icon, color: billing.color, tooltip: billing.tooltip, command: billing.command };
 }
 
 // ---------------------------------------------------------------- Startup, commands
