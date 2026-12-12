@@ -447,6 +447,8 @@ function policyNodes(root: string | undefined): Node[] {
 // ---------------------------------------------------------------- Overview
 
 const NEEDS_YOU_LIMIT = 5;
+/** How often to look for a run store that does not exist yet; one lstat, until it appears. */
+const RUN_STORE_POLL_MS = 5000;
 const ATTENTION: Record<string, string> = { blocked: 'Blocked', human_required: 'Needs your decision', changes_required: 'Changes required', incomplete: 'Incomplete' };
 
 /**
@@ -876,15 +878,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push({ dispose: () => { if (refreshTimer) clearTimeout(refreshTimer); if (captureRefreshTimer) clearTimeout(captureRefreshTimer); } });
   // VS Code delivers no events for a watcher whose base folder did not exist when it was
   // created, and on a clean machine the run store appears only with the first run. Arm the
-  // watcher once the folder exists; every refresh (including task end) checks again. Nothing
-  // is created here: activation never writes to the run store.
+  // watcher once the folder exists; every refresh (including task end) checks again. A first
+  // run started from a terminal ends no VS Code task, so until the folder exists a cheap
+  // existence check also runs every few seconds and stops as soon as the watcher is armed.
+  // Nothing is created here: activation never writes to the run store.
   let runWatcherArmed = false;
-  const armRunWatcher = (): void => {
-    if (runWatcherArmed) return;
-    try { if (!lstatSync(runsDirectory()).isDirectory()) return; } catch { return; }
+  let runStorePoll: ReturnType<typeof setInterval> | undefined;
+  const armRunWatcher = (): boolean => {
+    if (runWatcherArmed) return true;
+    try { if (!lstatSync(runsDirectory()).isDirectory()) return false; } catch { return false; }
     runWatcherArmed = true;
+    if (runStorePoll) { clearInterval(runStorePoll); runStorePoll = undefined; }
     const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(runsDirectory(), '{*/manifest.json,*/events.jsonl,*/tool-output/*}'));
     context.subscriptions.push(watcher, watcher.onDidCreate(changedRunFile), watcher.onDidChange(changedRunFile), watcher.onDidDelete(changedRunFile));
+    return true;
   };
 
   const refreshViews = async (): Promise<void> => {
@@ -901,7 +908,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     await vscode.commands.executeCommand('setContext', 'codeConductor.hasRuns', runRows.some((node) => node.contextValue === 'run'));
   };
   await refreshViews();
-  context.subscriptions.push({ dispose: () => { if (expiryTimer) clearTimeout(expiryTimer); } });
+  if (!runWatcherArmed) runStorePoll = setInterval(() => { if (armRunWatcher()) scheduleRunRefresh(); }, RUN_STORE_POLL_MS);
+  context.subscriptions.push({ dispose: () => { if (expiryTimer) clearTimeout(expiryTimer); if (runStorePoll) clearInterval(runStorePoll); } });
   taskLifecycle = new TaskLifecycle((taskRoot, outcome) => {
     taskOutcomes.set(taskRoot, outcome);
     void refreshViews();

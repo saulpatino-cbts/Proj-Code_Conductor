@@ -571,11 +571,18 @@ describe('extension task, evidence and knowledge events', () => {
       mkdirSync(join(runs, runId), { recursive: true });
       writeFileSync(join(runs, runId, 'manifest.json'), JSON.stringify({ runId, task: { id: 'T', objective, repository, acceptanceCriteria: [], risk: 'R1', constraints: [], createdAt: new Date().toISOString() }, assignments: [], results: [], gates: [] }));
     };
+    // Looking for the store never creates it.
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(existsSync(join(temp, 'home'))).toBe(false);
+    expect(host.watchers).toEqual([]);
+    // A first run started from a terminal ends no VS Code task; it still appears without a manual refresh.
     write('CC-first', 'First run on a clean machine');
-    await host.commands.get('codeConductor.refreshRuns')!();
+    await vi.advanceTimersByTimeAsync(5000 + 151);
     expect(host.watchers).toHaveLength(1);
     expect(host.watchers[0].base).toBe(runs);
     expect(JSON.stringify(rows())).toContain('First run on a clean machine');
+    // The check stops once the watcher is armed; refreshing again adds no second watcher.
+    expect(vi.getTimerCount()).toBe(0);
     await host.commands.get('codeConductor.refreshRuns')!();
     expect(host.watchers).toHaveLength(1);
     // The armed watcher now drives refresh without a manual command.
