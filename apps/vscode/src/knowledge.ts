@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, realpathSync, opendirSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parseDocument } from 'yaml';
 import { isSensitiveRepositoryPath, redactSecrets, githubOriginRepository } from '@code-conductor/git';
 import { readCheckedFile, requireDescriptorLocation } from '@code-conductor/context-optimizer/checked-read';
@@ -95,7 +95,7 @@ function parsedMetadata(text: string, sha256: string, cache?: KnowledgeIndexCach
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 function record(value: unknown): value is Record<string, unknown> { return !!value && typeof value === 'object' && !Array.isArray(value); }
 function plain(value: unknown, max = 200): value is string { return typeof value === 'string' && value.length > 0 && value.length <= max && !/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(value); }
-function within(root: string, candidate: string): boolean { const offset = relative(root, candidate); return offset === '' || (!offset.startsWith('..') && !isAbsolute(offset)); }
+function within(root: string, candidate: string): boolean { const offset = relative(root, candidate); return offset === '' || (offset !== '..' && !offset.startsWith(`..${sep}`) && !isAbsolute(offset)); }
 function forbiddenLocation(path: string): boolean {
   const absolute = resolve(path);
   if (absolute.split(/[\\/]+/).some((part) => part.startsWith('.') || isSensitiveRepositoryPath(part))) return true;
@@ -103,6 +103,22 @@ function forbiddenLocation(path: string): boolean {
   let runRoot = resolve(home, 'runs');
   try { runRoot = realpathSync(runRoot); } catch { /* absent state is still excluded by its resolved path */ }
   return within(runRoot, absolute);
+}
+/** Largest source file the index reads; a larger one is shown as broken. */
+export const KNOWLEDGE_SOURCE_BYTES = 65536;
+/** True when the index would read this source text: within the size limit, lossless UTF-8, nothing that looks like a secret. */
+export function eligibleSourceText(text: string): boolean {
+  return Buffer.byteLength(text) <= KNOWLEDGE_SOURCE_BYTES && !text.includes('�') && !sensitiveText(text);
+}
+/** Why a connection to this vault, folder and repository would be refused, checked before anything exists; undefined when it would not be. */
+export function connectionLocationProblem(vault: string, folder: string, repository: string): string | undefined {
+  if (forbiddenLocation(vault) || forbiddenLocation(repository)) return 'The vault or the repository is inside a hidden or private folder, so the knowledge index would refuse it.';
+  if (!plain(folder, 500) || !safeRelative(folder)) return 'The planned vault folder is not one the knowledge index accepts.';
+  return undefined;
+}
+/** True when the knowledge index would accept this note's `code_conductor` metadata. */
+export function noteMetadataAccepted(text: string): boolean {
+  try { return parseMetadata(text) !== undefined; } catch { return false; }
 }
 function sensitiveText(text: string): boolean {
   return !!redactSecrets(text).redacted || /\b(?:password|api[_-]?key|access[_-]?token)\s*[:=]\s*["']?[^\s"'<>]+/i.test(text);

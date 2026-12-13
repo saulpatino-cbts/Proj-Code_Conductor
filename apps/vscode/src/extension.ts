@@ -11,7 +11,8 @@ import { TaskLifecycle } from './task-lifecycle.js';
 import { discoveryInventory } from './discovery.js';
 import { loadConfiguration, type ConfigurationName } from '@code-conductor/policy';
 import { readBoundedFile } from '@code-conductor/policy/bounded-read';
-import { defaultWorktreeRoot } from '@code-conductor/git';
+import { defaultWorktreeRoot, githubOriginRepository, resolveRepositoryRoot } from '@code-conductor/git';
+import { pullRequestInOrigin, recordedPullRequest } from './pull-request-link.js';
 import { nextActions, printable, type NextAction } from '@code-conductor/runtime/next-actions';
 import { validateContract } from '@code-conductor/schemas';
 import type { RunManifest } from '@code-conductor/schemas';
@@ -27,7 +28,22 @@ import { spawnSync } from 'node:child_process';
 import { parse } from 'yaml';
 import { startupSnapshot, type StartupMode } from './startup.js';
 import { cliProcessSpec, localCommandName, missingBaselineCommands } from './execution.js';
-import { resolveExecutable } from '@code-conductor/core/processes';
+import { absolutePathEnvironment, resolveExecutable, runIsolated } from '@code-conductor/core/processes';
+import { applyKnowledgeLayer, layerPreview, planKnowledgeLayer, vaultUnchanged, KNOWLEDGE_SETTING_KEY, KNOWLEDGE_SETTING_SECTION, type CliOutcome } from './knowledge-setup.js';
+
+/**
+ * The optional knowledge layer is off unless the person turns it on in their own user settings (ADR 0023).
+ * Only the user-level value counts, so a repository's `.vscode/settings.json` cannot turn it on.
+ */
+function knowledgeEnabled(): boolean {
+  const configuration = vscode.workspace.getConfiguration(KNOWLEDGE_SETTING_SECTION);
+  const value = configuration.inspect<boolean>(KNOWLEDGE_SETTING_KEY);
+  if (value?.globalValue === true) return true;
+  // With the setting's application scope, VS Code ignores workspace values; in a non-default profile the user's
+  // value can be in effect without appearing as globalValue. Use the effective value only when no workspace
+  // or folder value exists at all, so a repository's settings can never be what turns it on.
+  return value?.workspaceValue === undefined && value?.workspaceFolderValue === undefined && configuration.get<boolean>(KNOWLEDGE_SETTING_KEY) === true;
+}
 
 /**
  * One row of a cockpit view. Every row that stands for something a person can act on
@@ -168,9 +184,16 @@ function storedManifest(runId: string): RunManifest | undefined {
   } catch { return undefined; }
 }
 
+function storedJournal(runId: string): string {
+  try { return readBoundedFile(join(runsDirectory(), runId, 'events.jsonl'), 1048576).toString('utf8'); }
+  catch { return ''; }
+}
+/** True when the run's journal exists but is over the 1 MiB that `storedJournal` reads. */
+function journalTooLarge(runId: string): boolean {
+  try { return (lstatSync(join(runsDirectory(), runId, 'events.jsonl'), { throwIfNoEntry: false })?.size ?? 0) > 1048576; } catch { return false; }
+}
 function storedProgress(runId: string): ProgressEvent[] {
-  try { return progressEvents(readBoundedFile(join(runsDirectory(), runId, 'events.jsonl'), 1048576).toString('utf8'), runId); }
-  catch { return []; }
+  return progressEvents(storedJournal(runId), runId);
 }
 
 function decisionLook(decision: string): { icon: string; color?: string } {
@@ -249,9 +272,24 @@ function runNode(runId: string): Node {
       })),
     });
   }
+  // A draft pull request the run opened: navigation only, and the repository's origin is checked on every click.
+  const pullRequest = recordedPullRequest(storedJournal(runId), runId);
+  if (!pullRequest && journalTooLarge(runId)) {
+    children.push({ label: 'Pull request: not shown', description: 'the run journal is larger than 1 MiB', icon: 'warning', tooltip: 'Code Conductor reads at most 1 MiB of a run\'s journal, so it cannot tell whether this run opened a pull request. Look for it on GitHub.' });
+  }
+  if (pullRequest) {
+    // The row names one recorded pull request; a click opens it only while the journal still records that one.
+    const link = (target: 'pull' | 'checks', title: string): vscode.Command => ({ command: 'codeConductor.openPullRequest', title, arguments: [runId, target, pullRequest.url] });
+    children.push({
+      label: `Pull request #${pullRequest.number}`, description: `${printable(pullRequest.repository, 80)} · opened as a draft · origin checked on open`,
+      icon: 'git-pull-request', tooltip: `Opened by ccon pr --create at ${printable(pullRequest.at, 40)}${pullRequest.head ? ` for ${pullRequest.head.slice(0, 12)}` : ''}. Opens on GitHub only when this repository's origin is ${printable(pullRequest.repository, 80)}. A link never says the pull request is open, merged or passing.`,
+      command: link('pull', 'Open pull request on GitHub'),
+      children: [{ label: 'Checks', description: 'CI and required checks on GitHub · origin checked on open', icon: 'checklist', tooltip: 'Opens the pull request\'s Checks tab on GitHub. Their results are read there, not here.', command: link('checks', 'Open pull request checks on GitHub') }],
+    });
+  }
   const captures = manifest.results.flatMap((result) => result.evidence).filter((item) => isCaptureId(item.id) && ['test', 'tool'].includes(item.kind) && typeof item.sha256 === 'string' && /^[a-f0-9]{64}$/.test(item.sha256));
   if (captures.length) children.push({ label: 'Stored gate evidence', description: `${captures.length} reference(s)${captures.length > 50 ? "; showing first 50" : ""} · verify on open`, icon: 'output', children: captures.slice(0, 50).map((item) => ({ label: printable(item.id, 90), description: printable(item.source, 100, false), icon: 'file-text', tooltip: 'Open only the captured output matching this manifest digest. Evidence URIs are not followed.', command: { command: 'codeConductor.openEvidence', title: 'Open stored gate evidence', arguments: [runId, item.id] } })), command: open });
-  children.push({ label: 'Related knowledge', icon: 'book', tooltip: 'Find manually mapped local notes; no private run content is copied.', command: { command: 'codeConductor.knowledge', title: 'Related knowledge', arguments: [runId] } });
+  if (knowledgeEnabled()) children.push({ label: 'Related knowledge', icon: 'book', tooltip: 'Find manually mapped local notes; no private run content is copied.', command: { command: 'codeConductor.knowledge', title: 'Related knowledge', arguments: [runId] } });
   actions.forEach((action, index) => {
     children.push({
       label: printable(action.title, 80, false),
@@ -615,7 +653,8 @@ function startupTooltip(mode: StartupMode, discovery?: LocalDiscovery): string {
 }
 
 async function performNextAction(context: vscode.ExtensionContext, action: NextAction): Promise<void> {
-  const operation = nativeOperation(action, defaultWorktreeRoot(), join(context.extensionPath, 'dist', 'ccon.js'));
+  // Source Control opens only a worktree of the selected repository; without one, the command is copied instead.
+  const operation = nativeOperation(action, defaultWorktreeRoot(), join(context.extensionPath, 'dist', 'ccon.js'), workspaceRoot() ?? '');
   switch (operation.type) {
     case 'open_source_control':
       try {
@@ -935,7 +974,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       const connection = connectionFor(selectedRoot);
       return [
         ...workstationNodes(selectedRoot, context.workspaceState.get<LocalDiscovery>(STARTUP_DISCOVERY_KEY)),
-        ...(selectedRoot ? [{
+        ...(selectedRoot && knowledgeEnabled() ? [{
           label: 'Knowledge',
           description: connection ? 'connected · explicit read-only index' : 'optional · not connected',
           icon: 'book',
@@ -943,6 +982,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           tooltip: 'An optional local navigation layer. Connect or browse explicitly; no startup scan, note write, network request or provider process.',
           children: [
             { label: connection ? 'Browse related knowledge' : 'Connect / browse knowledge', description: connection ? 'on demand · repository scoped' : 'select an existing local vault folder', icon: 'book', command: { command: 'codeConductor.knowledge', title: 'Browse related knowledge' } },
+            ...(connection ? [] : [{ label: 'Set up an empty vault', description: 'preview, then create notes through the Obsidian CLI', icon: 'new-folder', tooltip: 'Choose an empty folder you have opened as a vault in Obsidian. Code Conductor shows the exact notes first; nothing is written until you approve, and nothing is overwritten.', command: { command: 'codeConductor.setupKnowledgeVault', title: 'Set Up Knowledge Vault' } }]),
             ...(connection ? [{ label: 'Search note text', description: 'on demand · read-only · not retained', icon: 'search', tooltip: 'Search the text of the notes indexed for this repository. Notes are re-read and must be unchanged since indexing; nothing is written, uploaded or kept.', command: { command: 'codeConductor.searchKnowledge', title: 'Search Knowledge Note Text' } }] : []),
             ...(connection ? [{ label: 'Disconnect knowledge vault', description: 'forget connection only · keep notes', icon: 'debug-disconnect', command: { command: 'codeConductor.disconnectKnowledge', title: 'Disconnect Knowledge Vault' } }] : []),
           ],
@@ -1073,6 +1113,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     await vscode.commands.executeCommand('codeConductor.refresh');
   }));
   context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => { knowledgeCache.clear(); watchApmFiles(); void vscode.commands.executeCommand('codeConductor.refresh'); }));
+  // Turning the knowledge layer on or off shows or hides its rows at once; turning it off also drops any index.
+  context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((event) => {
+    if (!event.affectsConfiguration(`${KNOWLEDGE_SETTING_SECTION}.${KNOWLEDGE_SETTING_KEY}`)) return;
+    knowledgeCache.clear(); void refreshViews();
+  }));
+  /** True, after saying how to turn it on, when the optional knowledge layer is off. */
+  const knowledgeOff = async (): Promise<boolean> => {
+    if (knowledgeEnabled()) return false;
+    const choice = await vscode.window.showInformationMessage('Knowledge is off. It is an optional Obsidian layer; turn on "Code Conductor › Knowledge: Enabled" in your user settings to use it.', 'Open Settings');
+    if (choice === 'Open Settings') await vscode.commands.executeCommand('workbench.action.openSettings', `${KNOWLEDGE_SETTING_SECTION}.${KNOWLEDGE_SETTING_KEY}`);
+    return true;
+  };
+  /** Runs the executable approved with the plan; it is never looked up on PATH again. */
+  const obsidianRunner = async (executable: string, args: readonly string[], cwd: string): Promise<CliOutcome> =>
+    runIsolated(executable, args, { cwd, env: absolutePathEnvironment(), timeoutMs: 20_000, maxBytes: 64 * 1024 });
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.refreshRuns', async () => {
     // While the status item reports a configuration error, redraw it too, so it cannot outlive the fix.
     if (context.workspaceState.get<LocalDiscovery>(STARTUP_DISCOVERY_KEY)?.configurationError) { await vscode.commands.executeCommand('codeConductor.refresh'); return; }
@@ -1080,12 +1135,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }));
   context.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(() => { void vscode.commands.executeCommand('codeConductor.refresh'); }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.connectKnowledge', async () => {
-    const r = await requireRoot(); if (!r) return;
+    if (await knowledgeOff()) return;
+    const r = await requireRoot(); if (!r || !knowledgeEnabled()) return;
     if (!knowledgeAvailable()) { await vscode.window.showWarningMessage('Knowledge indexing requires a trusted local Linux workspace with descriptor-safe reads. Windows, macOS and remote hosts remain unsupported for indexing.'); return; }
     const vault = await vscode.window.showOpenDialog({ canSelectFiles: false, canSelectFolders: true, canSelectMany: false, openLabel: 'Select existing Obsidian vault' });
-    if (!vault?.[0] || vault[0].scheme !== 'file' || r !== root()) return;
+    if (!vault?.[0] || vault[0].scheme !== 'file' || r !== root() || !knowledgeEnabled()) return;
     const folder = await vscode.window.showOpenDialog({ canSelectFiles: false, canSelectFolders: true, canSelectMany: false, defaultUri: vault[0], openLabel: 'Select allowed folder inside vault' });
-    if (!folder?.[0] || folder[0].scheme !== 'file' || r !== root() || !knowledgeAvailable()) return;
+    if (!folder?.[0] || folder[0].scheme !== 'file' || r !== root() || !knowledgeAvailable() || !knowledgeEnabled()) return;
     try {
       const connection = validateConnection({ vault: vault[0].fsPath, folder: relative(vault[0].fsPath, folder[0].fsPath).split('\\').join('/'), repository: r });
       knowledgeCache.clear();
@@ -1095,14 +1151,72 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     } catch { await vscode.window.showWarningMessage('Knowledge connection refused. Select an existing non-symlink vault and a contained non-hidden folder.'); }
   }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.disconnectKnowledge', async () => {
-    const r = await requireRoot(); if (!r) return;
+    if (await knowledgeOff()) return;
+    const r = await requireRoot(); if (!r || !knowledgeEnabled()) return;
     knowledgeCache.clear();
     await context.workspaceState.update(knowledgeKey(r), undefined);
     await refreshViews();
     await vscode.window.showInformationMessage('Knowledge disconnected. No notes were deleted.');
   }));
+  context.subscriptions.push(vscode.commands.registerCommand('codeConductor.openPullRequest', async (runId: unknown, target: unknown, shown: unknown) => {
+    const r = root();
+    if (!r || !validRunId(runId) || (target !== 'pull' && target !== 'checks') || typeof shown !== 'string' || !sameRepository(storedManifest(runId)?.task.repository, r)) { await vscode.window.showWarningMessage('That run is not available for the selected repository. Refresh Runs.'); return; }
+    // Reading the origin runs Git in the repository, so only in a trusted workspace.
+    if (!vscode.workspace.isTrusted) { await vscode.window.showWarningMessage('Trust this workspace to open its pull request links; nothing was opened.'); return; }
+    const pullRequest = recordedPullRequest(storedJournal(runId), runId);
+    if (!pullRequest || pullRequest.url !== shown) { await vscode.window.showWarningMessage('The run\'s pull request record changed since Runs was drawn. Refresh Runs; nothing was opened.'); return; }
+    // The origin must be the selected folder's own: Git would otherwise answer for an enclosing checkout.
+    let topLevel: string | undefined;
+    try { topLevel = resolveRepositoryRoot(r); } catch { topLevel = undefined; }
+    if (!sameRepository(topLevel, r) || !pullRequestInOrigin(pullRequest, githubOriginRepository(r))) { await vscode.window.showWarningMessage('The recorded pull request is not in the selected repository\'s GitHub origin. Nothing was opened.'); return; }
+    await vscode.env.openExternal(vscode.Uri.parse(target === 'checks' ? pullRequest.checksUrl : pullRequest.url));
+  }));
+  let knowledgeSetupRunning = false;
+  context.subscriptions.push(vscode.commands.registerCommand('codeConductor.setupKnowledgeVault', async () => {
+    if (await knowledgeOff()) return;
+    // One setup at a time: two could otherwise both find the vault empty and race each other's writes.
+    if (knowledgeSetupRunning) { await vscode.window.showInformationMessage('Knowledge setup is already open.'); return; }
+    knowledgeSetupRunning = true;
+    try { await setupKnowledgeVault(); } finally { knowledgeSetupRunning = false; }
+  }));
+  const setupKnowledgeVault = async (): Promise<void> => {
+    const r = await requireRoot(); if (!r || !knowledgeEnabled()) return;
+    if (!knowledgeAvailable()) { await vscode.window.showWarningMessage('Setting up a knowledge vault requires a trusted local Linux workspace with descriptor-safe reads. Windows, macOS and remote hosts remain unsupported.'); return; }
+    const picked = await vscode.window.showOpenDialog({ canSelectFiles: false, canSelectFolders: true, canSelectMany: false, openLabel: 'Select empty Obsidian vault' });
+    if (!picked?.[0] || picked[0].scheme !== 'file' || r !== root() || !knowledgeAvailable() || !knowledgeEnabled()) return;
+    let plan: ReturnType<typeof planKnowledgeLayer>;
+    // The executable is found once, here, shown in the preview, bound to the approval and used for every call.
+    const workspaceFolders = (vscode.workspace.workspaceFolders ?? []).filter((folder) => folder.uri.scheme === 'file').map((folder) => folder.uri.fsPath);
+    try { plan = planKnowledgeLayer(picked[0].fsPath, r, resolveExecutable('obsidian').path, workspaceFolders); } catch (error) {
+      await vscode.window.showWarningMessage(`${error instanceof Error ? error.message : 'This folder cannot hold the knowledge layer.'} Nothing was written.`); return;
+    }
+    const preview = await vscode.workspace.openTextDocument({ language: 'markdown', content: layerPreview(plan) });
+    await vscode.window.showTextDocument(preview, { preview: true });
+    if (!knowledgeEnabled() || r !== root()) return;
+    const approve = `Create ${plan.notes.length} notes`;
+    const choice = await vscode.window.showWarningMessage(`Create ${plan.notes.length} notes in the Obsidian vault "${plan.vaultName}"?`, { modal: true, detail: `The preview shows every note in full (plan ${plan.digest.slice(0, 12)}). Start Obsidian first, with its command line interface turned on: Code Conductor ends each CLI command's process group, which could close an Obsidian the CLI started. Nothing is overwritten, installed or sent to a provider.` }, approve);
+    if (choice !== approve || r !== root() || !knowledgeAvailable() || !knowledgeEnabled()) { await vscode.window.showInformationMessage('Knowledge setup cancelled. Nothing was written.'); return; }
+    const stillAllowed = () => knowledgeEnabled() && r === root() && knowledgeAvailable();
+    const result = await applyKnowledgeLayer(plan, obsidianRunner, stillAllowed);
+    if (result.problem) {
+      const unverified = result.unverified ? ` ${result.unverified} exists but was not verified as previewed: inspect it in Obsidian.` : '';
+      await vscode.window.showWarningMessage(`${result.problem} Created and verified: ${result.created.length ? result.created.join(', ') : 'nothing'}.${unverified} Code Conductor asked Obsidian to overwrite and delete nothing.`); return;
+    }
+    if (!stillAllowed() || !vaultUnchanged(plan)) { await vscode.window.showWarningMessage(`Created ${result.created.length} notes in "${plan.vaultName}", but knowledge was turned off, the workspace changed or the vault folder was replaced, so the vault was not connected.`); return; }
+    try {
+      const connection = validateConnection({ vault: plan.vault, folder: plan.folder, repository: r });
+      knowledgeCache.clear();
+      await context.workspaceState.update(knowledgeKey(r), connection);
+    } catch (error) {
+      await refreshViews();
+      await vscode.window.showWarningMessage(`Created ${result.created.length} notes in "${plan.vaultName}", but the vault could not be connected: ${error instanceof Error ? error.message : 'the connection was refused'} Use Connect Knowledge Vault after fixing it.`); return;
+    }
+    await refreshViews();
+    await vscode.window.showInformationMessage(`Created ${result.created.length} notes in "${plan.vaultName}" and connected the vault for this repository. Browse Knowledge to see them.`);
+  };
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.searchKnowledge', async () => {
-    const r = await requireRoot(); if (!r) return;
+    if (await knowledgeOff()) return;
+    const r = await requireRoot(); if (!r || !knowledgeEnabled()) return;
     if (!knowledgeAvailable()) { await vscode.window.showWarningMessage('Knowledge search requires a trusted local Linux workspace; remote/Windows/macOS indexing remains unsupported.'); return; }
     const connection = connectionFor(r);
     if (!connection) { await vscode.commands.executeCommand('codeConductor.connectKnowledge'); return; }
@@ -1111,7 +1225,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       prompt: 'Search the text of this repository\'s indexed knowledge notes (local, read-only)',
       validateInput: (value) => value.trim().length >= 2 && value.trim().length <= 100 ? undefined : 'Enter 2 to 100 characters.',
     });
-    const unchanged = (): boolean => r === root() && knowledgeAvailable() && JSON.stringify(connectionFor(r)) === JSON.stringify(connection);
+    const unchanged = (): boolean => knowledgeEnabled() && r === root() && knowledgeAvailable() && JSON.stringify(connectionFor(r)) === JSON.stringify(connection);
     if (query === undefined || !unchanged()) return;
     try {
       const result = searchKnowledgeText(connection, indexVault(connection, knowledgeCache), query);
@@ -1125,11 +1239,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       })), { placeHolder: `${result.matches.length} notes${result.limited ? ' (limited)' : ''}.${skipped} Search is navigation; it grants no execution authority.`, matchOnDetail: true });
       if (!picked || !unchanged()) return;
       const document = await vscode.workspace.openTextDocument(vscode.Uri.file(resolveKnowledgeNote(connection, picked.match.note, knowledgeCache)));
+      if (!unchanged()) return;
       await vscode.window.showTextDocument(document, { preview: true });
     } catch { await vscode.window.showWarningMessage('Knowledge search is unavailable or a note changed. Refresh knowledge and search again. No note was changed or uploaded.'); }
   }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.knowledge', async (runId: unknown) => {
-    const r = await requireRoot(); if (!r) return;
+    if (await knowledgeOff()) return;
+    const r = await requireRoot(); if (!r || !knowledgeEnabled()) return;
     if (!knowledgeAvailable()) { await vscode.window.showWarningMessage('Knowledge indexing requires a trusted local Linux workspace; remote/Windows/macOS indexing remains unsupported.'); return; }
     const connection = connectionFor(r);
     if (!connection) { await vscode.commands.executeCommand('codeConductor.connectKnowledge'); return; }
@@ -1140,10 +1256,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       const notes = runId === undefined ? index.notes : index.notes.filter((note) => note.sources.some((source) => source.kind === 'run' && source.id === runId));
       if (!notes.length) { await vscode.window.showInformationMessage(`No matching knowledge notes. ${index.limited ? 'Scan limit reached; narrow the folder.' : 'Only valid metadata for the selected repository is indexed.'} ${index.diagnostics.length} excluded/unavailable items.`); return; }
       const selected = await vscode.window.showQuickPick(notes.map((note) => ({ label: printable(note.title, 100, false), description: `${note.kind} · ${note.sources.map((source) => source.state).join(', ') || 'no verified source'}`, detail: `${note.id}: ${note.edges.map((edge) => `${edge.kind} ${edge.target} (source ${edge.state})`).join('; ') || 'No declared edges'}`, note })), { placeHolder: `Local knowledge: ${notes.length} notes; ${index.diagnostics.length} excluded/unavailable items${index.limited ? ' · scan limited' : ''}`, matchOnDetail: true });
-      if (!selected) return;
+      if (!selected || !knowledgeEnabled()) return;
       const relations = relatedKnowledgeNotes(index, selected.note);
       const action = await vscode.window.showQuickPick(['Open in editor', 'Open in Obsidian', ...(relations.length ? ['Browse related notes'] : [])], { placeHolder: 'Knowledge is navigation; it grants no execution authority.' });
-      if (!action || r !== root() || !knowledgeAvailable() || JSON.stringify(connectionFor(r)) !== JSON.stringify(connection)) return;
+      if (!action || !knowledgeEnabled() || r !== root() || !knowledgeAvailable() || JSON.stringify(connectionFor(r)) !== JSON.stringify(connection)) return;
       let selectedRelation: KnowledgeRelation | undefined;
       let destination: string | undefined = action;
       if (action === 'Browse related notes') {
@@ -1153,11 +1269,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           detail: `${(item.direction === 'outgoing' ? item.target : item.source).id} · ${(item.direction === 'outgoing' ? item.target : item.source).kind}`,
           relation: item,
         })), { placeHolder: 'Declared links and backlinks; source status is not semantic verification.' });
-        if (!relation) return;
+        if (!relation || !knowledgeEnabled()) return;
         selectedRelation = relation.relation;
         destination = await vscode.window.showQuickPick(['Open in editor', 'Open in Obsidian'], { placeHolder: 'Open the related note using a fixed native action.' });
       }
-      if ((destination !== 'Open in editor' && destination !== 'Open in Obsidian') || r !== root() || !knowledgeAvailable() || JSON.stringify(connectionFor(r)) !== JSON.stringify(connection)) return;
+      if ((destination !== 'Open in editor' && destination !== 'Open in Obsidian') || !knowledgeEnabled() || r !== root() || !knowledgeAvailable() || JSON.stringify(connectionFor(r)) !== JSON.stringify(connection)) return;
       const path = selectedRelation
         ? resolveKnowledgeRelation(connection, selectedRelation, knowledgeCache)
         : resolveKnowledgeNote(connection, selected.note, knowledgeCache);
@@ -1166,6 +1282,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         catch { /* Unsupported URI characters or absent client fall back to the editor. */ }
       }
       const document = await vscode.workspace.openTextDocument(vscode.Uri.file(path));
+      if (!knowledgeEnabled()) return;
       await vscode.window.showTextDocument(document, { preview: true });
     } catch { await vscode.window.showWarningMessage('The selected knowledge note or relationship is unavailable or changed. Refresh knowledge and choose it again. No note was changed or uploaded.'); }
   }));

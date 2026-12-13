@@ -4,6 +4,41 @@
 read-only local Linux slice merged in [#147](https://github.com/saulpatinojr/Proj-Code_Conductor/pull/147);
 installed VSIX/Obsidian validation and the whole #141 workstream remain open.
 
+## Turn it on, and set up an empty vault
+
+Knowledge is off by default ([ADR 0023](adr/0023-optional-knowledge-layer-via-obsidian-cli.md)).
+Turn on `codeConductor.knowledge.enabled` in your user settings; a workspace setting does
+not count. While it is off, no knowledge row or command is available, nothing below runs,
+and Code Conductor works without Obsidian. A saved connection is kept and returns when the
+setting is turned back on.
+
+To create the layer in a new vault:
+
+1. Install Obsidian with the 1.12.7 or later installer. Open an empty folder as a vault,
+   keeping the folder name as the vault name. Turn on Settings → General → **Command line
+   interface** and register it; on Linux this copies the CLI to `~/.local/bin/obsidian`,
+   which must be on your PATH. Start Obsidian and leave it running. The CLI would start
+   it, but Code Conductor ends each CLI command's process group when the command exits,
+   which could close an Obsidian started that way.
+2. In a trusted local Linux workspace (not a remote window, so not VS Code's Remote - WSL
+   window), run **Set Up Knowledge Vault** (or Workstation →
+   Knowledge → **Set up an empty vault**) and choose that folder. It must be outside the
+   repository and hold nothing but `.obsidian`.
+3. Read the preview: the full text of `Project overview.md`, `Decisions.md` and
+   `Runs and lessons.md` under `Code Conductor/<repository>/`. They carry `code_conductor`
+   metadata with the repository path and the SHA-256 of `README.md` and
+   `docs/DECISIONS.md` when present, and nothing from runs, prompts or providers.
+4. Approve **Create 3 notes**. Code Conductor plans again and stops if anything changed,
+   checks the CLI version, and before each note checks that the vault name still points at
+   the chosen folder; it then creates the note without overwrite and reads it back. The
+   preview names the exact `obsidian` executable, and only that file is run. The vault is then connected for this repository; **Browse Knowledge** lists the
+   notes with their sources locally matched.
+
+The CLI is started only for this command, with no shell, a 20-second timeout and bounded
+output. It is never sent `eval`, `dev:*`, plugin, theme, delete or move commands. If
+anything fails, setup stops, names the notes it already created, and deletes nothing.
+Not yet run against a real Obsidian install; see the ADR's validation section.
+
 ## Connect and browse
 
 1. In a trusted local Linux workspace, run **Connect Knowledge Vault**.
@@ -27,7 +62,7 @@ installed VSIX/Obsidian validation and the whole #141 workstream remain open.
    note first. Bodies are not retained, and notes excluded as sensitive are never searched.
 6. **Disconnect Knowledge Vault** forgets connection state and deletes no notes.
 
-There is no startup scan, note generation, persistent content index, provider
+Apart from the opt-in setup above, there is no startup scan, note generation, persistent content index, provider
 context disclosure, embedding service, network request, synchronization or cloud
 resource. GitHub references may trigger one safe local Git origin query, limited
 to two seconds and 4 KiB, only during explicit browsing. Git/GitHub, approved ADRs,
@@ -131,8 +166,8 @@ budgets, incremental parsing reuse, cache bounds/mutation isolation and URI hand
 Restricted Mode, remote refusal, editor fallback and disconnect preservation.
 
 Real installed VSIX/native Obsidian walkthroughs, broader host support and explicit
-note templates/write previews remain outstanding; templates and writes need a reviewed
-ADR for vault-write authority first. Note-text search is on demand and keeps no index. Incremental
+further note templates remain outstanding. ADR 0023 authorizes only the one empty-vault
+setup; editing, regenerating or updating notes needs its own reviewed slice. Note-text search is on demand and keeps no index. Incremental
 parsing does not remove the full bounded file/source safety checks on each scan. The
 separate cloud-sync request #137 requires its own reviewed architecture and
 protected deployment gates; this adapter activates none of it.

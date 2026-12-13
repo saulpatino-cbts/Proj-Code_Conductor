@@ -53,7 +53,8 @@ vi.mock('vscode', async () => {
         await host.openDocumentHook?.();
         return document;
       },
-      onDidChangeWorkspaceFolders: listen('folders'),
+      onDidChangeWorkspaceFolders: listen('folders'), onDidChangeConfiguration: listen('configuration'),
+      getConfiguration: () => ({ inspect: () => undefined, get: () => undefined }),
       onDidGrantWorkspaceTrust: listen('trust'),
       createFileSystemWatcher: () => ({ dispose() {}, onDidCreate: listen('fileCreate'), onDidChange: listen('fileChange'), onDidDelete: listen('fileDelete') }),
     },

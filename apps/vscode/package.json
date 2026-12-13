@@ -121,6 +121,14 @@
         "title": "Architect Code Conductor: Disconnect Knowledge Vault"
       },
       {
+        "command": "codeConductor.setupKnowledgeVault",
+        "title": "Architect Code Conductor: Set Up Knowledge Vault"
+      },
+      {
+        "command": "codeConductor.openPullRequest",
+        "title": "Architect Code Conductor: Open Pull Request"
+      },
+      {
         "command": "codeConductor.inspectPacks",
         "title": "Architect Code Conductor: Inspect Pack Provenance"
       },
@@ -276,8 +284,43 @@
         {
           "command": "codeConductor.openEvidence",
           "when": "false"
+        },
+        {
+          "command": "codeConductor.openPullRequest",
+          "when": "false"
+        },
+        {
+          "command": "codeConductor.knowledge",
+          "when": "config.codeConductor.knowledge.enabled"
+        },
+        {
+          "command": "codeConductor.connectKnowledge",
+          "when": "config.codeConductor.knowledge.enabled"
+        },
+        {
+          "command": "codeConductor.searchKnowledge",
+          "when": "config.codeConductor.knowledge.enabled"
+        },
+        {
+          "command": "codeConductor.disconnectKnowledge",
+          "when": "config.codeConductor.knowledge.enabled"
+        },
+        {
+          "command": "codeConductor.setupKnowledgeVault",
+          "when": "config.codeConductor.knowledge.enabled"
         }
       ]
+    },
+    "configuration": {
+      "title": "Architect Code Conductor",
+      "properties": {
+        "codeConductor.knowledge.enabled": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "markdownDescription": "Turn on the optional Obsidian knowledge layer: **Set Up Knowledge Vault** creates linked notes in an empty vault through the [Obsidian CLI](https://obsidian.md/cli) after you approve a preview, and **Browse Knowledge** navigates them. Off by default; when off, no knowledge row or command is available and Code Conductor works without Obsidian. Only your user setting counts; a repository's workspace settings cannot turn it on."
+        }
+      }
     },
     "viewsWelcome": [
       {
