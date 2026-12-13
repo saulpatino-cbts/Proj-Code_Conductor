@@ -121,6 +121,11 @@ function surfaceCommands(harness: HarnessCapability, surface?: CapabilitySurface
   if (surface?.commands?.length) return surface.commands;
   return harness.command_candidates ?? [];
 }
+/**
+ * A tooltip as escaped plain text: run data, findings and file contents can hold Markdown, so
+ * nothing here is rendered as Markdown. Templates must therefore not use Markdown syntax either;
+ * it would be shown literally.
+ */
 function markdown(text: string): vscode.MarkdownString {
   const value = new vscode.MarkdownString();
   value.appendText(text);
@@ -202,7 +207,7 @@ function runNode(runId: string): Node {
     children.push({
       label: `${printable(assignment.role, 40)} · ${harnessLabel(assignment.harness)}`,
       description: result ? `${printable(result.status, 40)} · ${printable(result.recommendation, 40)}${blocking ? ` · ${blocking} blocking` : ''}` : observation.state === 'unknown' ? 'unknown / stale' : observation.state === 'blocked' && failedDependencies.length ? `blocked · ${failedDependencies.join(', ')}` : observation.state,
-      tooltip: markdown([`**${printable(assignment.agentId, 80)}** (${printable(assignment.stance, 20)}, ${printable(assignment.surface ?? 'surface unknown', 20)})`, `Depends on: ${assignment.dependsOn.map((id) => printable(id, 80)).join(', ') || 'none'}. Provider: ${printable(assignment.provider, 60)}. Billing lane: ${printable(assignment.billingChannel, 30)} (planned, not authenticated). Current availability/trust: not recorded here. Authority: ${assignment.authority.map((item) => printable(item, 40)).join(', ')}.`, ...(failedDependencies.length ? [`Blocked by prerequisite result: ${failedDependencies.join(', ')}.`] : []), ...(observation.observedAt ? [`Last observation: ${observation.observedAt}. A start event is not a heartbeat.`] : []), ...(result ? [...result.blockers.map((b) => `- ⛔ ${printable(b, 400, false)}`), ...result.findings.map((f) => `- ${f.blocking ? '🛑' : '•'} ${printable(f.severity, 20)}: ${printable(f.summary, 400, false)}`), ...(result.notVerified ?? []).map((n) => `- not verified: ${printable(n, 300, false)}`)] : [])].join('\n')),
+      tooltip: markdown([`${printable(assignment.agentId, 80)} (${printable(assignment.stance, 20)}, ${printable(assignment.surface ?? 'surface unknown', 20)})`, `Depends on: ${assignment.dependsOn.map((id) => printable(id, 80)).join(', ') || 'none'}. Provider: ${printable(assignment.provider, 60)}. Billing lane: ${printable(assignment.billingChannel, 30)} (planned, not authenticated). Current availability/trust: not recorded here. Authority: ${assignment.authority.map((item) => printable(item, 40)).join(', ')}.`, ...(failedDependencies.length ? [`Blocked by prerequisite result: ${failedDependencies.join(', ')}.`] : []), ...(observation.observedAt ? [`Last observation: ${observation.observedAt}. A start event is not a heartbeat.`] : []), ...(result ? [...result.blockers.map((b) => `- ⛔ ${printable(b, 400, false)}`), ...result.findings.map((f) => `- ${f.blocking ? '🛑' : '•'} ${printable(f.severity, 20)}: ${printable(f.summary, 400, false)}`), ...(result.notVerified ?? []).map((n) => `- not verified: ${printable(n, 300, false)}`)] : [])].join('\n')),
       ...statusLook(observation.state), command: open,
     });
   }
@@ -235,7 +240,7 @@ function runNode(runId: string): Node {
     children.push({
       label: printable(action.title, 80, false),
       description: action.surface.replace('_', ' '),
-      tooltip: markdown(`${printable(action.detail, 600, false)}${action.commands?.length ? '\n\n' + action.commands.map((argv) => `\`${printable(argv.join(' '), 300, false)}\``).join('\n\n') : ''}`),
+      tooltip: markdown(`${printable(action.detail, 600, false)}${action.commands?.length ? '\n\n' + action.commands.map((argv) => printable(argv.join(' '), 300, false)).join('\n\n') : ''}`),
       icon: action.surface === 'source_control' ? 'source-control' : action.surface === 'github' ? 'github' : action.surface === 'terminal' ? 'terminal' : 'arrow-right',
       color: 'charts.blue',
       command: { command: 'codeConductor.performAction', title: 'Do this', arguments: [runId, index] },
@@ -244,7 +249,7 @@ function runNode(runId: string): Node {
   return {
     label: runTitle(manifest),
     description: `${printable(decision, 40)} · ${runStartedAt(runId).slice(5, 16)}`,
-    tooltip: markdown(`**${printable(runId, 80)}** · risk ${printable(manifest.task.risk, 8)} · ${runStartedAt(runId)}\n\n${printable(manifest.task.objective, 600, false)}\n\n${printable(manifest.mergeDecision?.rationale ?? (decision === 'planned' ? 'Planned only; nothing was executed.' : 'Execution observed; no final decision recorded.'), 600, false)}\n\nClick for the full summary.`),
+    tooltip: markdown(`${printable(runId, 80)} · risk ${printable(manifest.task.risk, 8)} · ${runStartedAt(runId)}\n\n${printable(manifest.task.objective, 600, false)}\n\n${printable(manifest.mergeDecision?.rationale ?? (decision === 'planned' ? 'Planned only; nothing was executed.' : 'Execution observed; no final decision recorded.'), 600, false)}\n\nClick for the full summary.`),
     ...decisionLook(decision), command: open, children, contextValue: 'run', decision, nextRefreshAt: nextProgressExpiry(manifest, events),
   };
 }
@@ -288,10 +293,10 @@ function clientNodes(root: string, discovery?: LocalDiscovery): Node[] {
       label: harnessLabel(id),
       description: manual ? 'manual platform' : available ? 'installed' : 'not found',
       tooltip: markdown([
-        `**${harnessLabel(id)}** · provider ${printable(harness.provider ?? 'unknown', 40)} · preferred surface \`${printable(preferredName, 40)}\``,
-        commands.length ? `Command: \`${commands.join('` or `')}\`` : '',
+        `${harnessLabel(id)} · provider ${printable(harness.provider ?? 'unknown', 40)} · preferred surface ${printable(preferredName, 40)}`,
+        commands.length ? `Command: ${commands.join(' or ')}` : '',
         extensionIds.length ? `VS Code extension: ${extensionIds.join(', ')}${extensionAvailable ? ' (installed)' : ''}` : '',
-        manual ? 'Used through its own platform; nothing to detect locally.' : available ? 'Installed. Whether it is signed in and trusted is what **Doctor** checks.' : 'Not found in the last discovery. Install the official client, then Refresh.',
+        manual ? 'Used through its own platform; nothing to detect locally.' : available ? 'Installed. Whether it is signed in and trusted is what Doctor checks.' : 'Not found in the last discovery. Install the official client, then Refresh.',
         hint ? `Sign in: ${printable(hint.instructions, 300, false)}` : '',
         'Click for the official sign-in guidance.',
       ].filter(Boolean).join('\n\n')),
@@ -424,7 +429,7 @@ function policyNodes(root: string | undefined): Node[] {
   const roleNodes: Node[] = Object.entries(roles?.roles ?? {}).map(([role, spec]) => ({
     label: role,
     description: `${spec.stance ?? ''}${spec.preferred_harnesses?.length ? ` · ${spec.preferred_harnesses.map(harnessLabel).join(', ')}` : ''}`,
-    tooltip: markdown([`**${role}** (${spec.stance ?? 'stance unset'})`, spec.preferred_harnesses?.length ? `Preferred clients: ${spec.preferred_harnesses.map(harnessLabel).join(', ')}` : '', ...(spec.instructions ?? []).map((rule) => `- ${printable(rule, 300, false)}`)].filter(Boolean).join('\n\n')),
+    tooltip: markdown([`${role} (${spec.stance ?? 'stance unset'})`, spec.preferred_harnesses?.length ? `Preferred clients: ${spec.preferred_harnesses.map(harnessLabel).join(', ')}` : '', ...(spec.instructions ?? []).map((rule) => `- ${printable(rule, 300, false)}`)].filter(Boolean).join('\n\n')),
     icon: role === 'builder' ? 'tools' : role === 'validator' ? 'shield' : role.includes('review') || role === 'challenger' || role === 'github_gatekeeper' ? 'search' : role === 'arbiter' || role === 'finalizer' ? 'law' : 'account',
     command: openFile(root, 'config/roles.yaml', 'Open roles'),
   }));
