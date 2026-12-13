@@ -394,6 +394,8 @@ describe('npm and npx on Windows (D-074)', () => {
     expect(resolveExecutable('npx', env, 'win32')).toEqual({ path: join(nodeDir, 'node.exe'), prefixArgs: [join(nodeDir, 'node_modules', 'npm', 'bin', 'npx-cli.js')] });
     // Other shims still need cmd.exe and stay unsupported.
     expect(resolveExecutable('pnpm', env, 'win32').problem).toMatch(/batch script \(pnpm\.cmd\).*not supported on Windows/);
+    // Callers such as the VS Code Workstation view get the shim's name without parsing the message.
+    expect(resolveExecutable('pnpm', env, 'win32').batch).toBe('pnpm.cmd');
     // node.exe must come from an absolute PATH entry like any other tool.
     expect(resolveExecutable('npm', { PATH: `${relative(process.cwd(), nodeDir)}` }, 'win32').problem).toMatch(/not found on PATH/);
     // The shim alone is never run: without the bundled script, npm is reported, not started.

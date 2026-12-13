@@ -4,6 +4,8 @@ All notable Code Conductor changes are recorded here. The project follows a pre-
 
 ## Unreleased
 
+- Stop calling a client **installed** in Workstation when only a Windows batch wrapper of it was found (#139), such as the `codex.cmd` that npm installs for Codex. Code Conductor starts clients without a shell, so it can neither start such a client nor check its sign-in, and Doctor already reported it as unavailable. The row now says "codex.cmd only · cannot start" with a warning icon, is left out of the installed counts, and its tooltip says how to fix it: a build of the client with an .exe on PATH, or VS Code connected to WSL. Local discovery records these wrappers with the same resolver the launcher uses, so the cached discovery from earlier versions is refreshed once.
+
 - Show sidebar tooltips without stray Markdown syntax (#139). The tooltips for AI clients, runs, assignments, next actions and roles showed `**OpenAI Codex**`, `` `codex` `` and `**Doctor**` literally, because every tooltip is escaped plain text so that run data cannot inject Markdown. The templates now use plain text too; run data stays escaped. Found by the Windows Doctor click-through ([evidence](docs/validation/2026-12-12-windows-vsix-clickthrough.md)).
 
 - Say **Conductor: No repository selected** in the status bar of a multi-root workspace before a repository is picked (#139), and open the repository picker when it is clicked. It said "Conductor: No Workspace" although a workspace was open, unlike the views. Found by the Windows click-through follow-up ([evidence](docs/validation/2026-12-12-windows-vsix-clickthrough.md)).

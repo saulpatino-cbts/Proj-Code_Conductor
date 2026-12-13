@@ -101,7 +101,7 @@ function overview() { return host.trees.get('codeConductor.overview').getChildre
 /** A result waiting for a person: it gives the run a manual-handoff next action. */
 const awaitingResult = { taskId: 'T', assignmentId: 'A', agentId: 'builder', role: 'builder', stance: 'constructive', provider: 'openai', harness: 'codex', billingChannel: 'subscription', status: 'awaiting_external', changes: [], tests: [], evidence: [], findings: [], risks: [], blockers: [], recommendation: 'human_required' };
 function watcherPath(path: string): string { return path.replace(/\\/g, '/'); }
-const apmFound = (state: Map<string, unknown>) => state.set('codeConductor.startupDiscovery', { version: 3, capturedAt: '2026-10-28T01:00:00Z', commands: { apm: true }, extensions: {} });
+const apmFound = (state: Map<string, unknown>) => state.set('codeConductor.startupDiscovery', { version: 4, capturedAt: '2026-10-28T01:00:00Z', commands: { apm: true }, extensions: {}, wrappers: {} });
 const labels = (nodes: any[]): string[] => nodes.flatMap((node: any) => [node.label, ...labels(node.children ?? [])]);
 describe('extension task, evidence and knowledge events', () => {
   it('explains why orchestrator setup cannot start without a selected trusted repository', async () => {
@@ -478,6 +478,20 @@ describe('extension task, evidence and knowledge events', () => {
     const client = all(host.trees.get('codeConductor.workstation').getChildren().map((item: any) => item.node)).find((node: any) => node.label === 'OpenAI Codex');
     expect(client.tooltip.value).not.toContain('`');
     expect(client.tooltip.value).toContain('Command: codex');
+  });
+  it('does not call a client installed when only a Windows batch wrapper of it was found', async () => {
+    const { state } = await setup(false);
+    state.set('codeConductor.startupDiscovery', { version: 4, capturedAt: '2026-10-28T01:00:00Z', commands: { node: true, git: true, gh: true, codex: true, claude: true }, extensions: {}, wrappers: { codex: 'codex.cmd' } });
+    await host.commands.get('codeConductor.refreshRuns')!();
+    const clients = host.trees.get('codeConductor.workstation').getChildren().map((item: any) => item.node).find((node: any) => node.label === 'AI clients');
+    const codex = clients.children.find((node: any) => node.label === 'OpenAI Codex');
+    expect(codex).toMatchObject({ description: 'codex.cmd only · cannot start', icon: 'warning' });
+    expect(codex.tooltip.value).toContain('Found only as codex.cmd, a script that needs cmd.exe.');
+    expect(codex.tooltip.value).not.toContain('Installed.');
+    expect(clients.children.find((node: any) => node.label === 'Claude Code')).toMatchObject({ description: 'installed', icon: 'pass' });
+    expect(clients.description).toBe(`${clients.children.filter((node: any) => node.icon === 'pass').length} installed`);
+    expect(clients.children.filter((node: any) => node.icon === 'pass').map((node: any) => node.label)).not.toContain('OpenAI Codex');
+    expect(overview().find((node: any) => node.label.startsWith('Workstation:')).description).toBe(clients.description.replace(' installed', ' AI client(s) installed'));
   });
   it('provides repository selection and honest optional APM status in the sidebar', async () => {
     const { run } = await setup(false);

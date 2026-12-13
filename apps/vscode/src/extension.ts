@@ -27,6 +27,7 @@ import { spawnSync } from 'node:child_process';
 import { parse } from 'yaml';
 import { startupSnapshot, type StartupMode } from './startup.js';
 import { cliProcessSpec, localCommandName, missingBaselineCommands } from './execution.js';
+import { resolveExecutable } from '@code-conductor/core/processes';
 
 /**
  * One row of a cockpit view. Every row that stands for something a person can act on
@@ -51,7 +52,12 @@ type Node = {
 type CapabilitySurface = { kind?: string; identifiers?: string[]; commands?: string[]; command?: string; interactive?: boolean; machine_execution?: boolean; requires_local_client?: boolean; enabled_by_default?: boolean };
 type HarnessCapability = { provider?: string; sign_in?: unknown; command_candidates?: string[]; primary_specializations?: string[]; preferred_execution_surface?: string; native_capabilities?: string[]; surfaces?: Record<string, CapabilitySurface> };
 type CapabilityDocument = { defaults?: { billing_policy?: string; allow_separately_billed_api?: boolean }; harnesses?: Record<string, HarnessCapability> };
-type LocalDiscovery = { version: 3; capturedAt: string; commands: Record<string, boolean>; extensions: Record<string, boolean> };
+/**
+ * `wrappers` names the commands found only as a Windows batch shim (such as `codex.cmd`). The launcher, the
+ * version probe and the sign-in probe start clients without a shell and refuse those, so a client found only
+ * that way is not shown as installed.
+ */
+type LocalDiscovery = { version: 4; capturedAt: string; commands: Record<string, boolean>; extensions: Record<string, boolean>; wrappers: Record<string, string> };
 
 const STARTUP_FINGERPRINT_KEY = 'codeConductor.startupFingerprint';
 const STARTUP_MODE_KEY = 'codeConductor.startupMode';
@@ -282,7 +288,8 @@ function clientNodes(root: string, discovery?: LocalDiscovery): Node[] {
     const preferredName = harness.preferred_execution_surface ?? 'unknown';
     const preferred = harness.surfaces?.[preferredName];
     const commands = surfaceCommands(harness, preferred);
-    const localClientAvailable = commands.some((command) => discovery?.commands[command] === true);
+    const localClientAvailable = commands.some((command) => discovery?.commands[command] === true && !discovery.wrappers?.[command]);
+    const wrapper = localClientAvailable ? undefined : commands.map((command) => discovery?.wrappers?.[command]).find(Boolean);
     const extensionIds = Object.values(harness.surfaces ?? {}).flatMap((surface) => surface.identifiers ?? []);
     const extensionAvailable = extensionIds.some((extensionId) => Boolean(vscode.extensions.getExtension(extensionId)));
     const requiresLocal = Boolean(preferred?.requires_local_client);
@@ -291,17 +298,17 @@ function clientNodes(root: string, discovery?: LocalDiscovery): Node[] {
     const hint = signInHint(harness.sign_in);
     nodes.push({
       label: harnessLabel(id),
-      description: manual ? 'manual platform' : available ? 'installed' : 'not found',
+      description: manual ? 'manual platform' : available ? 'installed' : requiresLocal && wrapper ? `${wrapper} only · cannot start` : 'not found',
       tooltip: markdown([
         `${harnessLabel(id)} · provider ${printable(harness.provider ?? 'unknown', 40)} · preferred surface ${printable(preferredName, 40)}`,
         commands.length ? `Command: ${commands.join(' or ')}` : '',
         extensionIds.length ? `VS Code extension: ${extensionIds.join(', ')}${extensionAvailable ? ' (installed)' : ''}` : '',
-        manual ? 'Used through its own platform; nothing to detect locally.' : available ? 'Installed. Whether it is signed in and trusted is what Doctor checks.' : 'Not found in the last discovery. Install the official client, then Refresh.',
+        manual ? 'Used through its own platform; nothing to detect locally.' : available ? 'Installed. Whether it is signed in and trusted is what Doctor checks.' : requiresLocal && wrapper ? `Found only as ${wrapper}, a script that needs cmd.exe. Architect Code Conductor starts clients without a shell, so it cannot start this one or check its sign-in, and does not count it as installed. Install a build of the client that puts an .exe on PATH, or open the repository in VS Code connected to WSL, then Refresh.` : 'Not found in the last discovery. Install the official client, then Refresh.',
         hint ? `Sign in: ${printable(hint.instructions, 300, false)}` : '',
         'Click for the official sign-in guidance.',
       ].filter(Boolean).join('\n\n')),
-      icon: manual ? 'globe' : available ? 'pass' : 'circle-slash',
-      color: manual ? undefined : available ? 'testing.iconPassed' : 'disabledForeground',
+      icon: manual ? 'globe' : available ? 'pass' : requiresLocal && wrapper ? 'warning' : 'circle-slash',
+      color: manual ? undefined : available ? 'testing.iconPassed' : requiresLocal && wrapper ? 'charts.yellow' : 'disabledForeground',
       command: { command: 'codeConductor.signIn', title: 'Sign in with the official client', arguments: [id] },
     });
   }
@@ -538,14 +545,22 @@ function overviewPolicy(root: string, trusted: boolean): Node {
 // ---------------------------------------------------------------- Startup, commands
 
 function discoverLocalSurfaces(): LocalDiscovery {
-  if (!vscode.workspace.isTrusted) return { version: 3, capturedAt: new Date().toISOString(), commands: {}, extensions: {} };
+  if (!vscode.workspace.isTrusted) return { version: 4, capturedAt: new Date().toISOString(), commands: {}, extensions: {}, wrappers: {} };
   const root = workspaceRoot();
   const inventory = discoveryInventory(root ? loadYaml<CapabilityDocument>(root, 'config/capabilities.yaml') : undefined);
+  const commands = Object.fromEntries(inventory.commands.map((command) => [command, commandExists(command)]));
+  const wrappers: Record<string, string> = {};
+  for (const [command, found] of Object.entries(commands)) {
+    if (!found) continue;
+    const resolved = resolveExecutable(command);
+    if (!resolved.path && resolved.batch) wrappers[command] = resolved.batch;
+  }
   return {
-    version: 3,
+    version: 4,
     capturedAt: new Date().toISOString(),
-    commands: Object.fromEntries(inventory.commands.map((command) => [command, commandExists(command)])),
+    commands,
     extensions: Object.fromEntries(inventory.extensionIds.map((id) => [id, Boolean(vscode.extensions.getExtension(id))])),
+    wrappers,
   };
 }
 
@@ -735,7 +750,7 @@ async function initializeStartup(context: vscode.ExtensionContext): Promise<vsco
   const snapshot = startupSnapshot(root, previous);
   let discovery = context.workspaceState.get<LocalDiscovery>(STARTUP_DISCOVERY_KEY);
 
-  if (snapshot.mode !== 'warm' || !discovery || discovery.version !== 3) {
+  if (snapshot.mode !== 'warm' || !discovery || discovery.version !== 4) {
     discovery = discoverLocalSurfaces();
     await context.workspaceState.update(STARTUP_DISCOVERY_KEY, discovery);
   }
