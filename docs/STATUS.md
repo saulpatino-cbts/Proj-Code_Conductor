@@ -216,9 +216,13 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   first notes in an empty vault through the Obsidian CLI after a full preview
   ([ADR 0023](adr/0023-optional-knowledge-layer-via-obsidian-cli.md)). Its plan-and-write
   path ran once against Obsidian 1.15.1 on 2026-12-13, through a test harness rather than the
-  VS Code command ([evidence](validation/2026-12-13-issue-140-audit.md#live-obsidian-run)). On-demand note-text search added (no retained index). Remaining: native
-  navigation validation on a real install, and any note edit, regeneration or update
-  workflow, which ADR 0023 leaves to its own reviewed slice. No automatic vault write is authorized
+  VS Code command ([evidence](validation/2026-12-13-issue-140-audit.md#live-obsidian-run)). On-demand note-text search added (no retained index). An
+  audit of #141 on 2026-12-13 ([evidence](validation/2026-12-13-issue-141-audit.md)) added
+  opening a note's declared sources and finding notes from a source, and recorded a
+  [dogfood walkthrough](KNOWLEDGE-WALKTHROUGH.md) against a real Obsidian 1.15.1. That
+  walkthrough included the Obsidian URI opening the exact note. Remaining: a walkthrough in an
+  installed VSIX; Windows, macOS and remote indexing; CLI diagnostics; and any note edit,
+  regeneration or update workflow, which ADR 0023 leaves to its own reviewed slice. No automatic vault write is authorized
   by connection.
 - #137 (a cloud-synced Second Brain) was closed as not planned on 2026-12-10: the
   owner confirmed it was never Code Conductor scope. #138 stays open for the sidebar's

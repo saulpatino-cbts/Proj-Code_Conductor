@@ -360,7 +360,12 @@ states and the remaining installation boundary under #142.
 
 ## Optional knowledge navigation
 
-[ADR 0016](adr/0016-local-first-knowledge-navigation.md) proposes an explicitly
-selected, bounded local-vault index. It creates no execution authority, hosted
-service or synchronization dependency. [Obsidian integration](OBSIDIAN-INTEGRATION.md)
-records its scope and implementation status. No integration is claimed complete.
+[ADR 0016](adr/0016-local-first-knowledge-navigation.md) (accepted) sets an explicitly
+selected, bounded local-vault index whose notes are navigation claims. A note opens itself,
+a declared related note, or one of its declared sources: a repository file, a GitHub
+issue or pull request matched to the origin, or a recorded run. It creates no execution
+authority, hosted service or synchronization dependency.
+[ADR 0023](adr/0023-optional-knowledge-layer-via-obsidian-cli.md) makes the layer opt-in, and
+allows one previewed empty-vault setup through the Obsidian CLI.
+[Obsidian integration](OBSIDIAN-INTEGRATION.md) records its scope and implementation status.
+No integration is claimed complete.

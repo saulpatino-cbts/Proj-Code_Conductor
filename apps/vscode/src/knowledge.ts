@@ -3,7 +3,7 @@ import { lstatSync, realpathSync, opendirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parseDocument } from 'yaml';
-import { isSensitiveRepositoryPath, redactSecrets, githubOriginRepository } from '@code-conductor/git';
+import { isSensitiveRepositoryPath, redactSecrets, githubOriginRepository, gitTopLevel } from '@code-conductor/git';
 import { readCheckedFile, requireDescriptorLocation } from '@code-conductor/context-optimizer/checked-read';
 
 const KINDS = ['project', 'repository', 'decision', 'issue', 'pr', 'agent', 'skill', 'pack', 'task', 'run', 'evidence', 'lesson'];
@@ -95,6 +95,8 @@ function parsedMetadata(text: string, sha256: string, cache?: KnowledgeIndexCach
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 function record(value: unknown): value is Record<string, unknown> { return !!value && typeof value === 'object' && !Array.isArray(value); }
 function plain(value: unknown, max = 200): value is string { return typeof value === 'string' && value.length > 0 && value.length <= max && !/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(value); }
+/** True when a note could declare this repository-relative path as a `file` source (the same length and character rules). */
+export function declarablePath(path: string): boolean { return plain(path, 500); }
 function within(root: string, candidate: string): boolean { const offset = relative(root, candidate); return offset === '' || (offset !== '..' && !offset.startsWith(`..${sep}`) && !isAbsolute(offset)); }
 function forbiddenLocation(path: string): boolean {
   const absolute = resolve(path);
@@ -134,6 +136,12 @@ function safeCanonical(root: string, path: string): string {
   const canonical = realpathSync(candidate);
   if (!within(root, canonical) || canonical !== resolve(root, path)) throw new Error('Knowledge path escaped its scope.');
   return canonical;
+}
+/** A saved connection whose vault or repository now resolves somewhere else is refused: reconnect instead of following it. */
+function storedConnection(input: VaultConnection): VaultConnection {
+  const connection = validateConnection(input);
+  if (connection.vault !== input.vault || connection.repository !== input.repository) throw new Error('The vault or repository moved since it was connected. Reconnect knowledge.');
+  return connection;
 }
 export function validateConnection(connection: VaultConnection): VaultConnection {
   requireDescriptorLocation('knowledge vault');
@@ -188,7 +196,7 @@ function note(metadata: ParsedKnowledgeMetadata | undefined, path: string, sha25
 /** On-demand metadata only. No writes, provider context, network or persistent index. */
 export function indexVault(input: VaultConnection, cache?: KnowledgeIndexCache): KnowledgeIndex {
   let connection: VaultConnection; let root: string;
-  try { connection = validateConnection(input); root = safeCanonical(connection.vault, connection.folder); }
+  try { connection = storedConnection(input); root = safeCanonical(connection.vault, connection.folder); }
   catch (error) { cache?.clear(); throw error; }
   beginMetadataScan(cache, connection);
   const result: KnowledgeIndex = { notes: [], diagnostics: [], limited: false };
@@ -198,7 +206,9 @@ export function indexVault(input: VaultConnection, cache?: KnowledgeIndexCache):
     if (!identityLoaded) {
       identityLoaded = true;
       try {
-        identity = githubOriginRepository(connection.repository);
+        // Only the repository's own top level: a subfolder must not borrow an enclosing checkout's origin.
+        const top = gitTopLevel(connection.repository);
+        if (top !== undefined && realpathSync(top) === connection.repository) identity = githubOriginRepository(connection.repository);
       } catch { /* no selected-repository GitHub identity means no remote reference is accepted */ }
     }
     return identity;
@@ -217,13 +227,18 @@ export function indexVault(input: VaultConnection, cache?: KnowledgeIndexCache):
   const readSource = (path: string, hash: string): KnowledgeSource['state'] => {
     if (!sourceHashes.has(path)) {
       let observed: string | undefined;
+      // With less than one full read allowance left, a refused read may only mean the budget was too small.
+      const partial = 4194304 - bytesSeen < 65536;
       try {
         if (bytesSeen >= 4194304) { result.limited = true; return 'unverified'; }
         const file = safeCanonical(connection.repository, path);
         const text = checkedText(file, 'knowledge source');
         if (sensitiveText(text)) throw new Error('Sensitive source excluded.');
         observed = digest(text);
-      } catch { /* unavailable sources remain broken */ }
+      } catch {
+        if (partial) { result.limited = true; return 'unverified'; }
+        /* otherwise unavailable sources remain broken */
+      }
       sourceHashes.set(path, observed);
     }
     const observed = sourceHashes.get(path);
@@ -301,7 +316,7 @@ function sameKnowledgeNote(current: KnowledgeNote | undefined, expected: Knowled
 export function resolveKnowledgeNote(connection: VaultConnection, selected: KnowledgeNote, cache?: KnowledgeIndexCache): string {
   const current = indexVault(connection, cache).notes.find((item) => item.id === selected.id && item.path === selected.path);
   if (!sameKnowledgeNote(current, selected)) throw new Error('The note changed, moved or is no longer in scope. Refresh knowledge.');
-  return safeCanonical(realpathSync(connection.vault), current.path);
+  return safeCanonical(storedConnection(connection).vault, current.path);
 }
 export interface KnowledgeTextMatch { note: KnowledgeNote; excerpt: string }
 const SEARCH_RESULTS = 50;
@@ -314,7 +329,7 @@ export function searchKnowledgeText(connection: VaultConnection, index: Knowledg
   const needle = query.trim();
   if (!plain(needle, 100) || needle.length < 2) throw new Error('Search text must be 2 to 100 printable characters.');
   const lower = needle.toLowerCase();
-  const vault = realpathSync(validateConnection(connection).vault);
+  const vault = storedConnection(connection).vault;
   const matches: KnowledgeTextMatch[] = [];
   let skipped = 0; let budget = 4194304; let limited = false;
   for (const item of index.notes) {
@@ -355,7 +370,70 @@ export function resolveKnowledgeRelation(connection: VaultConnection, relation: 
     throw new Error('The selected knowledge relationship changed or is no longer in scope. Refresh knowledge.');
   }
   const destination = relation.direction === 'outgoing' ? currentTarget : currentSource;
-  return safeCanonical(realpathSync(connection.vault), destination.path);
+  return safeCanonical(storedConnection(connection).vault, destination.path);
+}
+/** A stable key for one declared source: `file:<path>`, `issue:<owner/repo#n>`, `pr:<owner/repo#n>` or `run:<id>`. */
+export function knowledgeSourceKey(source: Pick<KnowledgeSource, 'kind' | 'path' | 'id'>): string {
+  // GitHub owners and repository names ignore case; paths and run identifiers do not.
+  return source.kind === 'file' ? `file:${source.path}` : source.kind === 'run' ? `run:${source.id}` : `${source.kind}:${source.id?.toLowerCase()}`;
+}
+export interface KnowledgeSourceEntry { key: string; source: Omit<KnowledgeSource, 'state' | 'sha256'>; states: KnowledgeSource['state'][]; notes: KnowledgeNote[] }
+/** Every source the current index declares, with the notes that declare it and each state it was seen in. */
+export function knowledgeSources(index: KnowledgeIndex): KnowledgeSourceEntry[] {
+  const entries = new Map<string, KnowledgeSourceEntry>();
+  for (const item of index.notes) for (const source of item.sources) {
+    const key = knowledgeSourceKey(source);
+    const entry = entries.get(key) ?? { key, source: source.kind === 'file' ? { kind: 'file', path: source.path } : { kind: source.kind, id: source.id }, states: [], notes: [] };
+    if (!entry.states.includes(source.state)) entry.states.push(source.state);
+    if (!entry.notes.includes(item)) entry.notes.push(item);
+    entries.set(key, entry);
+  }
+  return [...entries.values()].sort((a, b) => a.key.localeCompare(b.key));
+}
+/** Notes in the current index that declare this source; a source no note declares finds nothing. */
+export function notesForSource(index: KnowledgeIndex, key: string): KnowledgeNote[] {
+  return index.notes.filter((item) => item.sources.some((source) => knowledgeSourceKey(source) === key));
+}
+export type KnowledgeSourceTarget =
+  | { type: 'file'; path: string; state: KnowledgeSource['state']; sha256: string }
+  | { type: 'github'; url: string; state: KnowledgeSource['state'] }
+  | { type: 'run'; id: string; state: KnowledgeSource['state'] };
+/**
+ * Re-index, require the note unchanged, and resolve one of its declared sources to a fixed native destination:
+ * a repository file (canonical, no symlinks, inside the repository), a GitHub issue or pull request URL built from
+ * the validated identifier whose owner matches the repository's GitHub `origin`, or a run identifier. Nothing in
+ * the note supplies a URL. A missing file is refused.
+ */
+export function resolveKnowledgeSource(connection: VaultConnection, selected: KnowledgeNote, sourceIndex: number, cache?: KnowledgeIndexCache): KnowledgeSourceTarget {
+  const current = indexVault(connection, cache).notes.find((item) => item.id === selected.id && item.path === selected.path);
+  if (!sameKnowledgeNote(current, selected) || !Number.isSafeInteger(sourceIndex) || sourceIndex < 0 || sourceIndex >= current.sources.length) throw new Error('The note changed, moved or is no longer in scope. Refresh knowledge.');
+  const source = current.sources[sourceIndex]!;
+  if (source.kind === 'file') {
+    // The same bounded, descriptor-checked, single-link and credential-screened read the index uses.
+    if (source.state === 'broken') throw new Error('The source is missing, blocked or unreadable.');
+    const path = safeCanonical(storedConnection(connection).repository, source.path!);
+    const text = readCheckedFile(path, 'knowledge source', KNOWLEDGE_SOURCE_BYTES);
+    if (!eligibleSourceText(text)) throw new Error('The source is blocked.');
+    const sha256 = digest(text);
+    // A source listed as matched must still match; otherwise the state shown would be wrong.
+    if (source.state === 'locally_matched' && sha256 !== source.sha256) throw new Error('The source changed since it was listed. Refresh knowledge.');
+    return { type: 'file', path, state: source.state, sha256 };
+  }
+  if (source.kind === 'run') return { type: 'run', id: source.id!, state: source.state };
+  const match = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)#([1-9][0-9]{0,9})$/.exec(source.id!);
+  if (!match || match[1] === '.' || match[1] === '..' || match[2] === '.' || match[2] === '..') throw new Error('Unsupported source.');
+  return { type: 'github', url: `https://github.com/${match[1]}/${match[2]}/${source.kind === 'pr' ? 'pull' : 'issues'}/${match[3]}`, state: source.state };
+}
+/**
+ * After the editor opened a checked file: true when the file still holds the checked bytes and the editor's text is
+ * those bytes, ignoring a byte-order mark and CRLF line ends, which the editor may normalize.
+ */
+export function openedTextMatches(path: string, expectedSha256: string, opened: string): boolean {
+  try {
+    const text = readCheckedFile(path, 'knowledge file', KNOWLEDGE_SOURCE_BYTES);
+    const normal = (value: string) => value.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+    return digest(text) === expectedSha256 && normal(opened) === normal(text);
+  } catch { return false; }
 }
 export function obsidianOpenUri(absolutePath: string): string {
   if (!plain(absolutePath, 4096)) throw new Error('Invalid note path.');

@@ -3,12 +3,14 @@ import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-const origin = vi.hoisted(() => ({ repository: 'owner/repo' }));
-vi.mock('@code-conductor/git', async (original) => ({ ...await original<typeof import('@code-conductor/git')>(), githubOriginRepository: vi.fn(() => origin.repository) }));
+const origin = vi.hoisted(() => ({ repository: 'owner/repo', root: undefined as string | undefined }));
+vi.mock('@code-conductor/git', async (original) => ({ ...await original<typeof import('@code-conductor/git')>(), githubOriginRepository: vi.fn(() => origin.repository),
+  // The git top level of the connected folder; a parent checkout is simulated by setting origin.root.
+  gitTopLevel: vi.fn((path: string) => origin.root ?? path) }));
 import { githubOriginRepository } from '@code-conductor/git';
 import { indexVault, KnowledgeIndexCache, resolveKnowledgeNote, type VaultConnection } from '../../apps/vscode/src/knowledge.js';
 const roots: string[] = [];
-afterEach(() => { origin.repository = 'owner/repo'; vi.clearAllMocks(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { origin.repository = 'owner/repo'; origin.root = undefined; vi.clearAllMocks(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 function fixture(): VaultConnection {
   const root = mkdtempSync(join(tmpdir(), 'cc-knowledge-cache-')); roots.push(root);
@@ -81,6 +83,15 @@ describe.skipIf(process.platform !== 'linux')('incremental knowledge metadata ca
     origin.repository = 'owner/repo';
     expect(indexVault(connection, cache).notes[0]?.sources[0]?.state).toBe('unverified');
     expect(githubOriginRepository).toHaveBeenCalledTimes(4);
+  });
+  it('does not take the GitHub identity of an enclosing checkout (#141)', () => {
+    const connection = fixture();
+    note(connection, 'one', { sources: [{ kind: 'issue', id: 'owner/repo#7' }] });
+    origin.root = join(connection.repository, '..');
+    expect(indexVault(connection).notes).toHaveLength(0);
+    expect(githubOriginRepository).not.toHaveBeenCalled();
+    origin.root = undefined;
+    expect(indexVault(connection).notes[0]?.sources[0]?.state).toBe('unverified');
   });
   it('clears retained metadata when repository/folder scope changes or explicit clear is requested', () => {
     const first = fixture(); const second = fixture(); const cache = new KnowledgeIndexCache();

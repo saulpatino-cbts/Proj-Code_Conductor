@@ -701,6 +701,16 @@ export function redactUrl(url: string): string {
 }
 
 /** Read-only selected-repository identity for optional navigation, with tight resource bounds. */
+/** The top level of the Git checkout containing `path`, with the same time bound as the origin lookup; undefined when unknown. */
+export function gitTopLevel(path: string): string | undefined {
+  try {
+    const result = runGit(path, ['rev-parse', '--show-toplevel'], { encoding: 'utf8', timeoutMs: 2000, maxBuffer: 8192 });
+    if (result.status !== 0 || result.error || result.signal) return undefined;
+    const top = result.stdout.trim();
+    return top ? resolve(top) : undefined;
+  } catch { return undefined; }
+}
+
 export function githubOriginRepository(path: string): string | undefined {
   try {
     const result = runGit(path, ['remote', 'get-url', '--', 'origin'], { encoding: 'utf8', timeoutMs: 2000, maxBuffer: 4096 });

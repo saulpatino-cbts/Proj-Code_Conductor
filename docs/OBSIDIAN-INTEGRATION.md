@@ -37,7 +37,8 @@ To create the layer in a new vault:
 The CLI is started only for this command, with no shell, a 20-second timeout and bounded
 output. It is never sent `eval`, `dev:*`, plugin, theme, delete or move commands. If
 anything fails, setup stops, names the notes it already created, and deletes nothing.
-Not yet run against a real Obsidian install; see the ADR's validation section.
+Its plan-and-write path was run against Obsidian 1.15.1 on 2026-12-13, through a test harness
+rather than the VS Code command; see the [dogfood walkthrough](KNOWLEDGE-WALKTHROUGH.md).
 
 ## Connect and browse
 
@@ -54,13 +55,31 @@ Not yet run against a real Obsidian install; see the ADR's validation section.
    for the selected note. The command rechecks note content and source/edge states
    before opening it. If Obsidian cannot open it, or its path has URI-reserved
    characters, the editor is used.
-5. **Search Knowledge Note Text** (Workstation → Knowledge → **Search note text**, shown
+5. **Open a source** (on a chosen note, when it declares any) lists the note's declared
+   sources with their state, then opens the one you choose through a fixed destination,
+   after checking again that the note is unchanged:
+   - **A repository file** opens in the editor. It must be inside the selected
+     repository, with no symlinks, a regular file with one hard link, and free of
+     credential-shaped text. A missing or blocked (`broken`) file is not opened. A stale
+     file still opens, labelled stale. If the file changes while it is being opened, it
+     is not shown and you are asked to refresh.
+   - **A GitHub issue or pull request** opens on GitHub. The URL is built from the
+     note's validated `owner/repo#n`, which must match the repository's GitHub `origin`.
+     Its state there is not checked.
+   - **A run** opens its read-only summary, only when that run is recorded for this
+     repository.
+6. **Find Knowledge by Source** (Workstation → Knowledge → **Find knowledge by source**)
+   lists every source the indexed notes declare, with how many notes declare it, then the
+   notes for the one you choose. **Find Knowledge for Active File** does the same for the
+   repository file open in the editor, such as an ADR. A run's **Related knowledge** does
+   it for that run.
+7. **Search Knowledge Note Text** (Workstation → Knowledge → **Search note text**, shown
    while connected) asks for 2 to 100 characters, indexes on demand, then re-reads each
    indexed note through the same scoped, bounded read and matches its title or body
    (frontmatter excluded). A note whose bytes changed or that moved since indexing is
    skipped and counted. Results show a short sanitized excerpt; opening one rechecks the
    note first. Bodies are not retained, and notes excluded as sensitive are never searched.
-6. **Disconnect Knowledge Vault** forgets connection state and deletes no notes.
+8. **Disconnect Knowledge Vault** forgets connection state and deletes no notes.
 
 Apart from the opt-in setup above, there is no startup scan, note generation, persistent content index, provider
 context disclosure, embedding service, network request, synchronization or cloud
@@ -113,6 +132,20 @@ changed), `broken` (missing, blocked or unavailable), or `unverified` (external/
 claim). A matched digest identifies content; it does not prove a note's semantic
 claim. `observedAt` is the local indexing time, not remote verification.
 
+## What notes contain, and synced vaults
+
+Generated notes, and any note this index accepts, carry the selected repository's
+absolute local path in `code_conductor.repository`. That path can include your user name
+or folder layout. They also carry repository-relative source paths, source SHA-256
+digests, GitHub `owner/repo#n` identifiers and run identifiers. They never carry prompts,
+run output, manifests, credentials or provider content. Credential-shaped notes and sources
+are excluded from the index, and setup refuses to write them.
+
+A vault inside a folder that a sync service, a shared drive or a public repository
+publishes shares everything in it, including those paths and identifiers. Code
+Conductor does not detect sync folders. Choose a local vault, or accept that what it
+holds is shared. Code Conductor itself sends nothing anywhere.
+
 ## Safety, bounds and host support
 
 Reads reuse the established descriptor-bound reader: regular single-link files,
@@ -128,7 +161,11 @@ Directory iteration is bounded. Failed/invalid UTF-8 reads reserve their allowan
 rather than bypassing the budget. Repeated source reads share a per-scan hash cache.
 
 Windows, macOS and remote/virtual indexing fail explicitly. URI serialization and
-Windows path encoding have unit coverage, not installed-client evidence. Paths
+Windows path encoding have unit coverage, run on Windows on 2026-12-13. They have no
+installed-client evidence on Windows. On Linux, a real Obsidian 1.15.1 opened the exact note from the
+URI, after VS Code's opener re-encoding ([walkthrough](KNOWLEDGE-WALKTHROUGH.md)). Because
+indexing is refused on Windows, the editor fallback for an absent Obsidian cannot be reached
+there. Paths
 containing reserved query characters use the editor fallback to avoid native URI
 reinterpretation. No third-party Obsidian plugin is required.
 
@@ -165,8 +202,10 @@ notes, traversal, symlinks, credentials, malformed metadata, scan limits, byte
 budgets, incremental parsing reuse, cache bounds/mutation isolation and URI handling. Mocked VS Code tests cover no startup/connection scan,
 Restricted Mode, remote refusal, editor fallback and disconnect preservation.
 
-Real installed VSIX/native Obsidian walkthroughs, broader host support and explicit
-further note templates remain outstanding. ADR 0023 authorizes only the one empty-vault
+A [dogfood walkthrough](KNOWLEDGE-WALKTHROUGH.md) ran the index, sources, annotations,
+stale detection, renames and the Obsidian URI against a real Obsidian 1.15.1 through a test
+harness. A walkthrough in an installed VSIX, broader host support and further note
+templates remain outstanding. ADR 0023 authorizes only the one empty-vault
 setup; editing, regenerating or updating notes needs its own reviewed slice. Note-text search is on demand and keeps no index. Incremental
 parsing does not remove the full bounded file/source safety checks on each scan. The
 separate cloud-sync request #137 requires its own reviewed architecture and
