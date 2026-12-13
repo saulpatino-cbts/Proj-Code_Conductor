@@ -155,7 +155,6 @@ export function mergeDecision(task: TaskEnvelope, results: readonly AgentResult[
 export async function executeTask(root: string, task: TaskEnvelope, options: ExecuteOptions = {}): Promise<ExecuteOutcome> {
   const adapters = options.adapters ?? createBuiltinAdapters();
   const store = options.store ?? new RunStore();
-  const worktrees = options.worktrees ?? new WorktreeManager();
   const available = new Set([...adapters.entries()].filter(([, adapter]) => adapter.available()).map(([id]) => id));
   const plan = planTask(root, task, { availableHarnesses: available.size ? available : undefined, inventoryHarnesses: available, ...(options.gateProfiles ? { gateProfiles: options.gateProfiles } : {}) });
   const manifest: RunManifest = { planReview: plan.planReview, runId: plan.runId, task, assignments: plan.assignments, results: [], gates: [] };
@@ -252,6 +251,8 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
   store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'run.planned', message: `Planned ${plan.assignments.length} assignment(s).` });
   let manifestPath = save();
   if (!options.execute) return { plan, manifest, manifestPath, pendingExternal, worktrees: createdWorktrees };
+  // Created only to execute: its constructor makes the private worktree folder, and planning creates nothing.
+  const worktrees = options.worktrees ?? new WorktreeManager();
 
   try {
     for (const assignment of plan.assignments) {

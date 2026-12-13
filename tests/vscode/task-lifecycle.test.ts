@@ -21,6 +21,18 @@ describe('cockpit task lifecycle', () => {
     tracker.end(second, 1);
     expect(outcomes.at(-1)).toBe('failed');
   });
+  it('does not let a later success hide a failure in the same repository (#139)', () => {
+    const outcomes: string[] = [];
+    const tracker = new TaskLifecycle((_root, outcome) => outcomes.push(outcome));
+    tracker.start('plan', '/a'); tracker.start('doctor', '/a');
+    tracker.end('plan', 1);
+    expect(outcomes.at(-1)).toBe('running');
+    tracker.end('doctor', 0);
+    expect(outcomes.at(-1)).toBe('failed');
+    // The next batch starts clean.
+    tracker.start('again', '/a'); tracker.end('again', 0);
+    expect(outcomes.at(-1)).toBe('succeeded');
+  });
   it('keeps concurrent repository outcomes distinct and never treats cancellation as success', () => {
     const events: unknown[] = [];
     const tracker = new TaskLifecycle((root, outcome) => events.push([root, outcome]));

@@ -3,7 +3,7 @@ import { interviewStorageKey, runInterview } from './interview.js';
 import { orchestratorStatusText } from './orchestrator-status.js';
 import { assignmentProgress, displayedDecision, nextProgressExpiry, progressEvents, type ProgressEvent } from './run-monitor.js';
 import { KnowledgeIndexCache, indexVault, obsidianOpenUri, relatedKnowledgeNotes, resolveKnowledgeNote, resolveKnowledgeRelation, searchKnowledgeText, validateConnection, type KnowledgeRelation, type VaultConnection } from './knowledge.js';
-import { relative } from 'node:path';
+import { relative, resolve } from 'node:path';
 import { packInventory, packInventoryText } from './pack-inventory.js';
 import { sameRepository } from './run-scope.js';
 import { stringify } from 'yaml';
@@ -57,7 +57,7 @@ type CapabilityDocument = { defaults?: { billing_policy?: string; allow_separate
  * version probe and the sign-in probe start clients without a shell and refuse those, so a client found only
  * that way is not shown as installed.
  */
-type LocalDiscovery = { version: 4; capturedAt: string; commands: Record<string, boolean>; extensions: Record<string, boolean>; wrappers: Record<string, string> };
+type LocalDiscovery = { version: 4; capturedAt: string; commands: Record<string, boolean>; extensions: Record<string, boolean>; wrappers: Record<string, string>; configurationError?: string };
 
 const STARTUP_FINGERPRINT_KEY = 'codeConductor.startupFingerprint';
 const STARTUP_MODE_KEY = 'codeConductor.startupMode';
@@ -89,7 +89,15 @@ class ConductorProvider implements vscode.TreeDataProvider<ConductorItem> {
   refresh(): void { this.changed.fire(); }
   getTreeItem(element: ConductorItem): vscode.TreeItem { return element; }
   getChildren(element?: ConductorItem): ConductorItem[] {
-    const nodes = element ? element.node.children ?? [] : this.loader();
+    let nodes: Node[];
+    if (element) nodes = element.node.children ?? [];
+    else {
+      // A malformed repository or user override must not leave a view blank or broken.
+      try { nodes = this.loader(); }
+      catch (error) {
+        nodes = [{ label: 'This view could not be loaded', description: 'see why, then Refresh', icon: 'warning', color: 'charts.yellow', tooltip: `${printable(error instanceof Error ? error.message : String(error), 500, false)}\n\nIf this names a file, fix it. Then click here to refresh.`, command: { command: 'codeConductor.refresh', title: 'Refresh' } }];
+      }
+    }
     return nodes.map((node) => new ConductorItem(node));
   }
 }
@@ -145,7 +153,9 @@ function openFile(root: string | undefined, relative: string, title: string): vs
 
 // ---------------------------------------------------------------- Runs
 
-function runsDirectory(): string { return join(process.env.CODE_CONDUCTOR_HOME || join(homedir(), '.code-conductor'), 'runs'); }
+/** Code Conductor's private home, absolute: a relative CODE_CONDUCTOR_HOME is read from the extension host's folder, and tasks get the same absolute path. */
+function conductorHome(): string { return resolve(process.env.CODE_CONDUCTOR_HOME || join(homedir(), '.code-conductor')); }
+function runsDirectory(): string { return join(conductorHome(), 'runs'); }
 
 /** Bounded, read-only manifest load from the owner-private run store; malformed or oversized manifests are skipped. */
 function storedManifest(runId: string): RunManifest | undefined {
@@ -249,7 +259,7 @@ function runNode(runId: string): Node {
       tooltip: markdown(`${printable(action.detail, 600, false)}${action.commands?.length ? '\n\n' + action.commands.map((argv) => printable(argv.join(' '), 300, false)).join('\n\n') : ''}`),
       icon: action.surface === 'source_control' ? 'source-control' : action.surface === 'github' ? 'github' : action.surface === 'terminal' ? 'terminal' : 'arrow-right',
       color: 'charts.blue',
-      command: { command: 'codeConductor.performAction', title: 'Do this', arguments: [runId, index] },
+      command: { command: 'codeConductor.performAction', title: 'Do this', arguments: [runId, index, actionKey(action)] },
     });
   });
   return {
@@ -547,7 +557,15 @@ function overviewPolicy(root: string, trusted: boolean): Node {
 function discoverLocalSurfaces(): LocalDiscovery {
   if (!vscode.workspace.isTrusted) return { version: 4, capturedAt: new Date().toISOString(), commands: {}, extensions: {}, wrappers: {} };
   const root = workspaceRoot();
-  const inventory = discoveryInventory(root ? loadYaml<CapabilityDocument>(root, 'config/capabilities.yaml') : undefined);
+  // A malformed repository override must not stop the cockpit from loading: discovery
+  // continues without it and the status bar names the problem.
+  let capabilities: CapabilityDocument | undefined;
+  let configurationError: string | undefined;
+  if (root) {
+    try { capabilities = loadYaml<CapabilityDocument>(root, 'config/capabilities.yaml'); }
+    catch (error) { configurationError = printable(error instanceof Error ? error.message : String(error), 300, false); }
+  }
+  const inventory = discoveryInventory(capabilities);
   const commands = Object.fromEntries(inventory.commands.map((command) => [command, commandExists(command)]));
   const wrappers: Record<string, string> = {};
   for (const [command, found] of Object.entries(commands)) {
@@ -561,6 +579,7 @@ function discoverLocalSurfaces(): LocalDiscovery {
     commands,
     extensions: Object.fromEntries(inventory.extensionIds.map((id) => [id, Boolean(vscode.extensions.getExtension(id))])),
     wrappers,
+    ...(configurationError ? { configurationError } : {}),
   };
 }
 
@@ -611,17 +630,30 @@ async function showNextActions(context: vscode.ExtensionContext, runId: unknown)
   catch { await vscode.window.showWarningMessage(`Run ${runId} could not be read here. Use \`ccon next --run ${runId}\` in a terminal.`); return; }
   if (!actions.length) { await vscode.window.showInformationMessage(`${runId}: ${printable(manifest.mergeDecision?.rationale ?? 'Planned only; nothing was executed.', 600, false)}`); return; }
   const picked = await vscode.window.showQuickPick(actions.map((action) => ({ label: printable(action.title, 200, false), detail: printable(action.detail, 600, false), description: action.surface.replace('_', ' '), action })), { placeHolder: `${runId}: ${printable(displayedDecision(manifest, storedProgress(runId)), 40)}`, matchOnDetail: true });
-  if (picked && sameRepository(manifest.task.repository, workspaceRoot())) await performNextAction(context, picked.action);
+  if (!picked) return;
+  // The run may have changed while the picker was open: act only if it still offers this action.
+  const current = storedManifest(runId);
+  let still: NextAction[] = [];
+  try { still = current && sameRepository(current.task.repository, workspaceRoot()) ? nextActions(current, { worktreeRoot: defaultWorktreeRoot() }) : []; } catch { still = []; }
+  const key = actionKey(picked.action);
+  const action = still.find((item) => actionKey(item) === key);
+  if (!action) { await vscode.window.showWarningMessage(`That action is no longer offered for run ${runId}; the run changed while the list was open. Choose again.`); return; }
+  await performNextAction(context, action);
 }
 
-async function performRunAction(context: vscode.ExtensionContext, runId: unknown, index: unknown): Promise<void> {
+/** Identifies a next action by what it does, so a click on a row shown before the run changed cannot start a different action. */
+function actionKey(action: NextAction): string { return JSON.stringify([action.kind, action.surface, action.title, action.detail, action.assignmentId ?? null, action.path ?? null, action.commands ?? [], action.evidenceIds]); }
+
+async function performRunAction(context: vscode.ExtensionContext, runId: unknown, index: unknown, key?: unknown): Promise<void> {
   if (!validRunId(runId) || typeof index !== 'number' || !Number.isInteger(index) || index < 0) return;
   const manifest = storedManifest(runId);
-  if (!manifest || !sameRepository(manifest.task.repository, workspaceRoot())) return;
+  if (!manifest || !sameRepository(manifest.task.repository, workspaceRoot())) { await vscode.window.showWarningMessage(`Run ${runId} is not available for the selected repository. Refresh Runs.`); return; }
   let actions: NextAction[];
-  try { actions = nextActions(manifest, { worktreeRoot: defaultWorktreeRoot() }); } catch { return; }
-  const action = actions[index];
-  if (action) await performNextAction(context, action);
+  try { actions = nextActions(manifest, { worktreeRoot: defaultWorktreeRoot() }); }
+  catch { await vscode.window.showWarningMessage(`Run ${runId} could not be read here. Use \`ccon next --run ${runId}\` in a terminal.`); return; }
+  const action = typeof key === 'string' ? (actions[index] && actionKey(actions[index]!) === key ? actions[index] : actions.find((item) => actionKey(item) === key)) : actions[index];
+  if (!action) { await vscode.window.showWarningMessage(`That action is no longer offered for run ${runId}; the run changed since the list was shown. Refresh Runs and choose again.`); return; }
+  await performNextAction(context, action);
 }
 
 async function openRunSummary(runId: unknown): Promise<void> {
@@ -704,7 +736,7 @@ async function runCli(context: vscode.ExtensionContext, root: string, args: stri
   }
   try {
     const spec = cliProcessSpec(root, runtime, args, vscode.workspace.isTrusted);
-    const execution = new vscode.ProcessExecution(spec.executable, spec.args, { cwd: spec.cwd });
+    const execution = new vscode.ProcessExecution(spec.executable, spec.args, { cwd: spec.cwd, ...(process.env.CODE_CONDUCTOR_HOME ? { env: { CODE_CONDUCTOR_HOME: conductorHome() } } : {}) });
     const folder = vscode.workspace.workspaceFolders?.find((item) => item.uri.fsPath === root);
     const launchId = randomUUID();
     const task = new vscode.Task({ type: 'code-conductor', operation: args[0] ?? 'unknown', launchId }, folder ?? vscode.TaskScope.Workspace, title, 'Architect Code Conductor', execution);
@@ -758,6 +790,13 @@ async function initializeStartup(context: vscode.ExtensionContext): Promise<vsco
   await context.workspaceState.update(STARTUP_MODE_KEY, snapshot.mode);
   await vscode.commands.executeCommand('setContext', 'codeConductor.startupMode', snapshot.mode);
 
+  if (discovery?.configurationError) {
+    status.text = '$(warning) Conductor: Configuration error';
+    status.command = 'codeConductor.refresh';
+    status.tooltip = `Configuration could not be read: ${discovery.configurationError}\nFix that file, then click here to refresh. Local discovery continued without it.`;
+    status.show();
+    return status;
+  }
   const missingRequired = missingBaselineCommands(discovery?.commands ?? {});
   status.text = missingRequired.length ? '$(warning) Conductor: Setup' : '$(check) Conductor Ready';
   status.tooltip = `${startupTooltip(snapshot.mode, discovery)}${missingRequired.length ? `\nMissing baseline commands: ${missingRequired.join(', ')}. Click to run Doctor.` : '\nClick to run Doctor for deeper auth/trust validation.'}`;
@@ -840,6 +879,15 @@ class EvidenceProvider implements vscode.TextDocumentContentProvider {
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const root = () => workspaceRoot();
+  /** The selected repository, or a message that says how to choose one (never a silent no-op). */
+  const requireRoot = async (): Promise<string | undefined> => {
+    const r = root(); if (r) return r;
+    if (!vscode.workspace.workspaceFolders?.length) { await vscode.window.showInformationMessage('Open a repository folder to use Architect Code Conductor.'); return undefined; }
+    const choice = await vscode.window.showInformationMessage('Select which repository Architect Code Conductor should use.', 'Select Repository');
+    if (choice !== 'Select Repository') return undefined;
+    await vscode.commands.executeCommand('codeConductor.selectWorkspace');
+    return root();
+  };
   const knowledgeCache = new KnowledgeIndexCache();
   context.subscriptions.push({ dispose: () => knowledgeCache.clear() });
   const knowledgeKey = (r: string): string => `codeConductor.knowledge.${encodeURIComponent(r)}`;
@@ -934,6 +982,19 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     Object.values(providers).forEach((provider) => provider.refresh());
     await vscode.commands.executeCommand('setContext', 'codeConductor.hasRuns', runRows.some((node) => node.contextValue === 'run'));
   };
+  // apm.yml, apm.lock.yaml and repository skills change outside VS Code too (a terminal, a
+  // checkout). Watch them in each open folder and refresh when the selected repository's change.
+  let apmWatchers: vscode.Disposable[] = [];
+  const watchApmFiles = (): void => {
+    for (const item of apmWatchers) item.dispose();
+    apmWatchers = (vscode.workspace.workspaceFolders ?? []).flatMap((folder) => {
+      const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, '{apm.yml,apm.lock.yaml,.apm,.apm/skills,.apm/skills/*}'));
+      const changed = (): void => { if (sameRepository(folder.uri.fsPath, root())) scheduleRunRefresh(); };
+      return [watcher, watcher.onDidCreate(changed), watcher.onDidChange(changed), watcher.onDidDelete(changed)];
+    });
+  };
+  watchApmFiles();
+  context.subscriptions.push({ dispose: () => { for (const item of apmWatchers) item.dispose(); } });
   await refreshViews();
   if (!runWatcherArmed) runStorePoll = setInterval(() => { if (armRunWatcher()) scheduleRunRefresh(); }, RUN_STORE_POLL_MS);
   context.subscriptions.push({ dispose: () => { if (expiryTimer) clearTimeout(expiryTimer); if (runStorePoll) clearInterval(runStorePoll); } });
@@ -981,17 +1042,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.selectWorkspace', async () => {
     const folders = vscode.workspace.workspaceFolders ?? [];
-    const picked = await vscode.window.showQuickPick(folders.map((folder) => ({ label: folder.name, description: folder.uri.fsPath })), { placeHolder: 'Select the repository for Architect Code Conductor' });
+    const picked = await vscode.window.showQuickPick(folders.map((folder) => ({ label: folder.name, description: folder.uri.fsPath })), { placeHolder: 'Select the repository for Architect Code Conductor', ignoreFocusOut: true });
     if (!picked) return;
     knowledgeCache.clear();
     selectedWorkspace = picked.description;
     await vscode.commands.executeCommand('codeConductor.refresh');
   }));
-  context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => { knowledgeCache.clear(); void vscode.commands.executeCommand('codeConductor.refresh'); }));
-  context.subscriptions.push(vscode.commands.registerCommand('codeConductor.refreshRuns', refreshViews));
+  context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => { knowledgeCache.clear(); watchApmFiles(); void vscode.commands.executeCommand('codeConductor.refresh'); }));
+  context.subscriptions.push(vscode.commands.registerCommand('codeConductor.refreshRuns', async () => {
+    // While the status item reports a configuration error, redraw it too, so it cannot outlive the fix.
+    if (context.workspaceState.get<LocalDiscovery>(STARTUP_DISCOVERY_KEY)?.configurationError) { await vscode.commands.executeCommand('codeConductor.refresh'); return; }
+    await refreshViews();
+  }));
   context.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(() => { void vscode.commands.executeCommand('codeConductor.refresh'); }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.connectKnowledge', async () => {
-    const r = root(); if (!r) return;
+    const r = await requireRoot(); if (!r) return;
     if (!knowledgeAvailable()) { await vscode.window.showWarningMessage('Knowledge indexing requires a trusted local Linux workspace with descriptor-safe reads. Windows, macOS and remote hosts remain unsupported for indexing.'); return; }
     const vault = await vscode.window.showOpenDialog({ canSelectFiles: false, canSelectFolders: true, canSelectMany: false, openLabel: 'Select existing Obsidian vault' });
     if (!vault?.[0] || vault[0].scheme !== 'file' || r !== root()) return;
@@ -1006,14 +1071,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     } catch { await vscode.window.showWarningMessage('Knowledge connection refused. Select an existing non-symlink vault and a contained non-hidden folder.'); }
   }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.disconnectKnowledge', async () => {
-    const r = root(); if (!r) return;
+    const r = await requireRoot(); if (!r) return;
     knowledgeCache.clear();
     await context.workspaceState.update(knowledgeKey(r), undefined);
     await refreshViews();
     await vscode.window.showInformationMessage('Knowledge disconnected. No notes were deleted.');
   }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.searchKnowledge', async () => {
-    const r = root(); if (!r) return;
+    const r = await requireRoot(); if (!r) return;
     if (!knowledgeAvailable()) { await vscode.window.showWarningMessage('Knowledge search requires a trusted local Linux workspace; remote/Windows/macOS indexing remains unsupported.'); return; }
     const connection = connectionFor(r);
     if (!connection) { await vscode.commands.executeCommand('codeConductor.connectKnowledge'); return; }
@@ -1040,7 +1105,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     } catch { await vscode.window.showWarningMessage('Knowledge search is unavailable or a note changed. Refresh knowledge and search again. No note was changed or uploaded.'); }
   }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.knowledge', async (runId: unknown) => {
-    const r = root(); if (!r) return;
+    const r = await requireRoot(); if (!r) return;
     if (!knowledgeAvailable()) { await vscode.window.showWarningMessage('Knowledge indexing requires a trusted local Linux workspace; remote/Windows/macOS indexing remains unsupported.'); return; }
     const connection = connectionFor(r);
     if (!connection) { await vscode.commands.executeCommand('codeConductor.connectKnowledge'); return; }
@@ -1081,7 +1146,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     } catch { await vscode.window.showWarningMessage('The selected knowledge note or relationship is unavailable or changed. Refresh knowledge and choose it again. No note was changed or uploaded.'); }
   }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.inspectPacks', async () => {
-    const r = root(); if (!r) return;
+    const r = await requireRoot(); if (!r) return;
     const uri = vscode.Uri.from({ scheme: 'code-conductor-packs', path: '/inventory.txt', query: r });
     const document = await vscode.workspace.openTextDocument(uri);
     packs.refresh();
@@ -1129,7 +1194,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     await runCli(context, r, ['apm-catalog', '--repo', r, '--select', selection], 'Architect Code Conductor APM Catalog Selection Validation');
   }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.inspectOrchestrator', async () => {
-    const r = root(); if (!r) return;
+    const r = await requireRoot(); if (!r) return;
     try {
       const stored = await context.secrets.get(interviewStorageKey(r));
       if (root() !== r) return;
@@ -1158,7 +1223,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     finally { interviewOpen = false; }
   }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.previewPacks', async () => {
-    const r = root(); if (!r) return;
+    const r = await requireRoot(); if (!r) return;
     if (!vscode.workspace.isTrusted || !packHostSupported() || process.platform !== 'linux') { await vscode.window.showWarningMessage(`Pack preview requires a trusted local Linux or WSL workspace, APM ${SUPPORTED_APM_VERSION} and bubblewrap.`); return; }
     const selected = await vscode.window.showQuickPick([
       { label: 'TypeScript distinguished engineer', pack: 'typescript-distinguished-engineer-pack', description: `Reviewed mirror · ${REVIEWED_PACK_PINS['typescript-distinguished-engineer-pack'].slice(0, 12)} · Codex projections` },
@@ -1202,12 +1267,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     await runCli(context, r, ['apm-install', '--apply', plan.digest, ...(plan.action === 'add' ? [] : [`--${plan.action}`]), '--pack', pack, '--repo', r], 'Architect Code Conductor Pack Install Apply', undefined, true);
   }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.auditPacks', async () => {
-    const r = root(); if (r) await runCli(context, r, ['apm-audit', '.'], 'Architect Code Conductor APM Audit');
+    const r = await requireRoot(); if (r) await runCli(context, r, ['apm-audit', '.'], 'Architect Code Conductor APM Audit');
   }));
-  context.subscriptions.push(vscode.commands.registerCommand('codeConductor.doctor', async () => { const r = root(); if (r) await runCli(context, r, ['doctor', '.'], 'Architect Code Conductor Doctor'); }));
-  context.subscriptions.push(vscode.commands.registerCommand('codeConductor.validate', async () => { const r = root(); if (r) await runCli(context, r, ['workspace-validate', '.'], 'Architect Code Conductor Validate'); }));
+  context.subscriptions.push(vscode.commands.registerCommand('codeConductor.doctor', async () => { const r = await requireRoot(); if (r) await runCli(context, r, ['doctor', '.'], 'Architect Code Conductor Doctor'); }));
+  context.subscriptions.push(vscode.commands.registerCommand('codeConductor.validate', async () => { const r = await requireRoot(); if (r) await runCli(context, r, ['workspace-validate', '.'], 'Architect Code Conductor Validate'); }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.plan', async () => {
-    const r = root(); if (!r) return; const objective = (await vscode.window.showInputBox({ prompt: 'What should the run do? One sentence; name the files.', placeHolder: 'Add a test for subtract() in math.test.js; do not change math.js', ignoreFocusOut: true, validateInput: (value) => value.trim() ? undefined : 'Describe the task in words; spaces alone are not a task.' }))?.trim(); if (!objective) return;
+    const r = await requireRoot(); if (!r) return; const objective = (await vscode.window.showInputBox({ prompt: 'What should the run do? One sentence; name the files.', placeHolder: 'Add a test for subtract() in math.test.js; do not change math.js', ignoreFocusOut: true, validateInput: (value) => value.trim() ? undefined : 'Describe the task in words; spaces alone are not a task.' }))?.trim(); if (!objective) return;
     const risk = await vscode.window.showQuickPick([
       { label: 'R1', description: 'normal change: builder, reviewer, gates' },
       { label: 'R0', description: 'trivial: builder and gates' },
@@ -1216,11 +1281,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       { label: 'R4', description: 'destructive or production: R3 plus approval before any side effect' },
     ], { placeHolder: 'Risk class' }); if (!risk) return;
     if (r !== root()) { await vscode.window.showWarningMessage('Repository selection changed. Start planning again for the selected repository.'); return; }
-    await runCli(context, r, ['plan', '--repo', '.', '--risk', risk.label, '--objective', objective], 'Architect Code Conductor Plan');
+    // A run without --execute only plans: it records the plan in the private run store, so it
+    // appears in Runs with its assignments and next actions. Nothing is executed and the
+    // repository is not changed.
+    await runCli(context, r, ['run', '--repo', '.', '--risk', risk.label, '--objective', objective], 'Architect Code Conductor Plan');
     await refreshViews();
   }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.nextActions', async (runId: unknown) => showNextActions(context, runId)));
-  context.subscriptions.push(vscode.commands.registerCommand('codeConductor.performAction', async (runId: unknown, index: unknown) => performRunAction(context, runId, index)));
+  context.subscriptions.push(vscode.commands.registerCommand('codeConductor.performAction', async (runId: unknown, index: unknown, key: unknown) => performRunAction(context, runId, index, key)));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.openEvidence', async (runId: unknown, evidenceId: unknown) => {
     const r = root();
     if (!r || !vscode.workspace.isTrusted || !validRunId(runId) || !isCaptureId(evidenceId) || !sameRepository(storedManifest(runId)?.task.repository, r)) { await vscode.window.showWarningMessage('Evidence is unavailable for the selected trusted repository.'); return; }
@@ -1234,7 +1302,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.openFile', async (path: unknown, relative: unknown) => openWorkspaceFile(path, relative)));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.signIn', async (harnessId: unknown) => showSignIn(root(), harnessId)));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.openDecisions', async () => {
-    const r = root(); if (!r) return; const uri = vscode.Uri.file(join(r, 'docs', 'DECISIONS.md'));
+    const r = await requireRoot(); if (!r) return; const uri = vscode.Uri.file(join(r, 'docs', 'DECISIONS.md'));
     if (existsSync(uri.fsPath)) await vscode.window.showTextDocument(uri);
     else await vscode.window.showInformationMessage('This repository has no docs/DECISIONS.md. Architect Code Conductor\'s own decision register is at github.com/saulpatinojr/Proj-Code_Conductor/blob/main/docs/DECISIONS.md.');
   }));

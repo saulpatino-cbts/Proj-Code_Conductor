@@ -29,7 +29,7 @@ vi.mock('vscode', async () => {
         return host.documents.get(key);
       },
       onDidChangeWorkspaceFolders: listen('folders'), onDidGrantWorkspaceTrust: listen('trust'),
-      createFileSystemWatcher: (pattern: any) => { host.watchers.push(pattern); return { dispose() {}, onDidCreate: listen('fileCreate'), onDidChange: listen('fileChange'), onDidDelete: listen('fileDelete') }; },
+      createFileSystemWatcher: (pattern: any) => { host.watchers.push(pattern); const kind = String(pattern?.pattern ?? '').includes('apm.yml') ? 'apm' : 'file'; return { dispose() {}, onDidCreate: listen(`${kind}Create`), onDidChange: listen(`${kind}Change`), onDidDelete: listen(`${kind}Delete`) }; },
     },
     window: {
       createStatusBarItem: () => { const item: any = { show() {}, dispose() {} }; host.statusItems.push(item); return item; },
@@ -42,7 +42,7 @@ vi.mock('vscode', async () => {
     },
     commands: {
       registerCommand: (name: string, fn: any) => { host.commands.set(name, fn); return disposable(); },
-      executeCommand: async (name: string, ...args: any[]) => host.commands.get(name)?.(...args),
+      executeCommand: async (name: string, ...args: any[]) => { if (name === 'vscode.open') { host.opened.push(args[0]); return undefined; } return host.commands.get(name)?.(...args); },
     },
     tasks: {
       onDidStartTask: listen('start'), onDidEndTaskProcess: listen('processEnd'), onDidEndTask: listen('end'),
@@ -76,7 +76,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs(); vi.useRealTimers();
 });
-async function setup(withStart: boolean) {
+async function setup(withStart: boolean, beforeActivate?: (repository: string) => void) {
   vi.useFakeTimers(); vi.setSystemTime(new Date('2026-10-28T01:00:00Z'));
   temp = mkdtempSync(join(tmpdir(), 'cc-host-'));
   const repository = join(temp, 'repository'); mkdirSync(repository);
@@ -87,6 +87,7 @@ async function setup(withStart: boolean) {
   writeFileSync(join(runPath, 'manifest.json'), JSON.stringify(run));
   if (withStart) writeFileSync(join(runPath, 'events.jsonl'), JSON.stringify({ runId, assignmentId: 'A', type: 'assignment.started', at: new Date().toISOString() }) + '\n');
   host.folders = [{ uri: { fsPath: repository }, name: 'repository' }];
+  beforeActivate?.(repository);
   const state = new Map<string, unknown>();
   await activate({ subscriptions, extensionPath: extension, workspaceState: { get: (key: string) => state.get(key), update: async (key: string, value: unknown) => { if (value === undefined) state.delete(key); else state.set(key, value); } } } as any);
   return { runPath, run, state };
@@ -103,6 +104,55 @@ const awaitingResult = { taskId: 'T', assignmentId: 'A', agentId: 'builder', rol
 function watcherPath(path: string): string { return path.replace(/\\/g, '/'); }
 const apmFound = (state: Map<string, unknown>) => state.set('codeConductor.startupDiscovery', { version: 4, capturedAt: '2026-10-28T01:00:00Z', commands: { apm: true }, extensions: {}, wrappers: {} });
 const labels = (nodes: any[]): string[] => nodes.flatMap((node: any) => [node.label, ...labels(node.children ?? [])]);
+/**
+ * Walks every row of the four cockpit views and runs each row's command. A row passes when its
+ * command is registered (and contributed, for Code Conductor commands) and produces something a
+ * person can see: a document, a task, a message, a picker or a prompt. A row without a command
+ * must explain itself with children, a tooltip or a description.
+ */
+async function rowContract(): Promise<{ all: Array<{ node: any; path: string }>; silent: string[] }> {
+  const vscode = await import('vscode');
+  const contributed = new Set((JSON.parse(readFileSync(join(process.cwd(), 'apps/vscode/package.json'), 'utf8')).contributes.commands as Array<{ command: string }>).map((item) => item.command));
+  const walk = (nodes: any[], path: string[]): Array<{ node: any; path: string }> => nodes.flatMap((node) => [{ node, path: [...path, node.label].join(' › ') }, ...walk(node.children ?? [], [...path, node.label])]);
+  const all = ['codeConductor.overview', 'codeConductor.runs', 'codeConductor.workstation', 'codeConductor.policy'].flatMap((id) => walk(host.trees.get(id).getChildren().map((item: any) => item.node), [id]));
+  // VS Code's own commands that cockpit rows use; the click-through confirmed each in a real window.
+  const builtIn = new Set(['workbench.trust.manage', 'vscode.open']);
+  const refreshes = new Set(['codeConductor.refresh', 'codeConductor.refreshRuns']);
+  const silent: string[] = [];
+  for (const { node, path } of all) {
+    if (node.command?.command === 'vscode.open') { if (typeof node.command.arguments?.[0]?.fsPath !== 'string') silent.push(`${path}: vscode.open without a file`); continue; }
+    if (node.command && builtIn.has(node.command.command)) continue;
+    if (!node.command) {
+      if (!node.children?.length && !node.tooltip && !node.description) silent.push(`${path}: no command and no explanation`);
+      continue;
+    }
+    if (!host.commands.has(node.command.command)) { silent.push(`${path}: ${node.command.command} is not registered`); continue; }
+    if (node.command.command.startsWith('codeConductor.') && !contributed.has(node.command.command)) silent.push(`${path}: ${node.command.command} is not contributed`);
+    const before = { opened: host.opened.length, tasks: host.tasks.length, prompts: host.prompts, changes: host.changes.length };
+    const messages = () => [vscode.window.showErrorMessage, vscode.window.showWarningMessage, vscode.window.showInformationMessage].reduce((sum, fn: any) => sum + fn.mock.calls.length, 0);
+    const before2 = messages();
+    let quickPicks = 0; host.picks = [(items: any[]) => { quickPicks += 1; void items; return undefined; }];
+    try { await host.commands.get(node.command.command)!(...(node.command.arguments ?? [])); } catch (error) { silent.push(`${path}: ${node.command.command} threw ${String(error)}`); continue; }
+    // Refreshing the views (tree change events) is the visible result of the refresh commands only.
+    const visible = host.opened.length > before.opened || host.tasks.length > before.tasks || messages() > before2 || quickPicks > 0 || host.prompts > before.prompts || (refreshes.has(node.command.command) && host.changes.length > before.changes);
+    if (!visible) silent.push(`${path}: ${node.command.command} produced no visible result`);
+  }
+  // Toolbar buttons are visible whatever the state; each must act, refresh, or explain.
+  const toolbar = (JSON.parse(readFileSync(join(process.cwd(), 'apps/vscode/package.json'), 'utf8')).contributes.menus['view/title'] as Array<{ command: string; when?: string }>)
+    .filter((item) => /view == codeConductor\.(overview|runs|workstation|policy)\b/.test(item.when ?? ''));
+  for (const item of toolbar) {
+    const path = `toolbar › ${item.when} › ${item.command}`;
+    if (!host.commands.has(item.command)) { silent.push(`${path}: not registered`); continue; }
+    const before = { opened: host.opened.length, tasks: host.tasks.length, prompts: host.prompts, changes: host.changes.length };
+    const messages = () => [vscode.window.showErrorMessage, vscode.window.showWarningMessage, vscode.window.showInformationMessage].reduce((sum, fn: any) => sum + fn.mock.calls.length, 0);
+    const before2 = messages();
+    let quickPicks = 0; host.picks = [() => { quickPicks += 1; return undefined; }];
+    try { await host.commands.get(item.command)!(); } catch (error) { silent.push(`${path}: threw ${String(error)}`); continue; }
+    const visible = host.opened.length > before.opened || host.tasks.length > before.tasks || messages() > before2 || quickPicks > 0 || host.prompts > before.prompts || (refreshes.has(item.command) && host.changes.length > before.changes);
+    if (!visible) silent.push(`${path}: produced no visible result`);
+  }
+  return { all, silent };
+}
 describe('extension task, evidence and knowledge events', () => {
   it('explains why orchestrator setup cannot start without a selected trusted repository', async () => {
     await setup(false);
@@ -619,8 +669,10 @@ describe('extension task, evidence and knowledge events', () => {
     vi.stubEnv('CODE_CONDUCTOR_HOME', join(temp, 'home'));
     host.folders = [{ uri: { fsPath: repository }, name: 'repository' }];
     await activate({ subscriptions, extensionPath: extension, workspaceState: { get: () => undefined, update: async () => {} } } as any);
+    // Only watchers on the run store matter here; the repository's APM files have their own.
+    const runWatchers = () => host.watchers.filter((watcher: any) => watcher.base === runs);
     // A watcher on a missing folder never receives events, and activation must not create private state.
-    expect(host.watchers).toEqual([]);
+    expect(runWatchers()).toEqual([]);
     expect(existsSync(join(temp, 'home'))).toBe(false);
     const write = (runId: string, objective: string) => {
       mkdirSync(join(runs, runId), { recursive: true });
@@ -629,17 +681,16 @@ describe('extension task, evidence and knowledge events', () => {
     // Looking for the store never creates it.
     await vi.advanceTimersByTimeAsync(15000);
     expect(existsSync(join(temp, 'home'))).toBe(false);
-    expect(host.watchers).toEqual([]);
+    expect(runWatchers()).toEqual([]);
     // A first run started from a terminal ends no VS Code task; it still appears without a manual refresh.
     write('CC-first', 'First run on a clean machine');
     await vi.advanceTimersByTimeAsync(5000 + 151);
-    expect(host.watchers).toHaveLength(1);
-    expect(host.watchers[0].base).toBe(runs);
+    expect(runWatchers()).toHaveLength(1);
     expect(JSON.stringify(rows())).toContain('First run on a clean machine');
     // The check stops once the watcher is armed; refreshing again adds no second watcher.
     expect(vi.getTimerCount()).toBe(0);
     await host.commands.get('codeConductor.refreshRuns')!();
-    expect(host.watchers).toHaveLength(1);
+    expect(runWatchers()).toHaveLength(1);
     // The armed watcher now drives refresh without a manual command.
     write('CC-second', 'Second run seen through the watcher');
     host.listeners.get('fileCreate')!({ path: watcherPath(join(runs, 'CC-second', 'manifest.json')) });
@@ -787,29 +838,148 @@ describe('extension task, evidence and knowledge events', () => {
   it('gives every row in every view a registered, working command or an explanation', async () => {
     await setup(true);
     await host.commands.get('codeConductor.refreshRuns')!();
-    const vscode = await import('vscode');
-    const contributed = new Set((JSON.parse(readFileSync(join(process.cwd(), 'apps/vscode/package.json'), 'utf8')).contributes.commands as Array<{ command: string }>).map((item) => item.command));
-    const walk = (nodes: any[], path: string[]): Array<{ node: any; path: string }> => nodes.flatMap((node) => [{ node, path: [...path, node.label].join(' › ') }, ...walk(node.children ?? [], [...path, node.label])]);
-    const all = ['codeConductor.overview', 'codeConductor.runs', 'codeConductor.workstation', 'codeConductor.policy'].flatMap((id) => walk(host.trees.get(id).getChildren().map((item: any) => item.node), [id]));
+    const { all, silent } = await rowContract();
     expect(all.length).toBeGreaterThan(10);
     expect(all.some(({ node }) => node.contextValue === 'run')).toBe(true);
     expect(all.filter(({ node }) => node.command).length).toBeGreaterThan(5);
-    const silent: string[] = [];
-    for (const { node, path } of all) {
-      if (!node.command) {
-        if (!node.children?.length && !node.tooltip && !node.description) silent.push(`${path}: no command and no explanation`);
-        continue;
-      }
-      if (!host.commands.has(node.command.command)) { silent.push(`${path}: ${node.command.command} is not registered`); continue; }
-      if (node.command.command.startsWith('codeConductor.') && !contributed.has(node.command.command)) silent.push(`${path}: ${node.command.command} is not contributed`);
-      const before = { opened: host.opened.length, tasks: host.tasks.length, prompts: host.prompts };
-      const messages = () => [vscode.window.showErrorMessage, vscode.window.showWarningMessage, vscode.window.showInformationMessage].reduce((sum, fn: any) => sum + fn.mock.calls.length, 0);
-      const before2 = messages();
-      let quickPicks = 0; host.picks = [(items: any[]) => { quickPicks += 1; void items; return undefined; }];
-      try { await host.commands.get(node.command.command)!(...(node.command.arguments ?? [])); } catch (error) { silent.push(`${path}: ${node.command.command} threw ${String(error)}`); continue; }
-      const visible = host.opened.length > before.opened || host.tasks.length > before.tasks || messages() > before2 || quickPicks > 0 || host.prompts > before.prompts;
-      if (!visible) silent.push(`${path}: ${node.command.command} produced no visible result`);
-    }
     expect(silent).toEqual([]);
+  });
+
+  it('keeps the row contract with APM packs, in Restricted Mode, in a multi-root workspace and with no folder', async () => {
+    const { run, state } = await setup(true);
+    const repository = run.task.repository;
+    // A repository with declared and locked packs, its own skill, and the APM CLI discovered.
+    writeFileSync(join(repository, 'apm.yml'), `name: r\ntargets: [codex]\ndependencies:\n  apm: [${reference('github-expert-engineer-pack')}]\ncompilation:\n  source_attribution: true\n`);
+    writeFileSync(join(repository, 'apm.lock.yaml'), 'lockfile_version: "1"\ndependencies: []\n');
+    mkdirSync(join(repository, '.apm/skills/own'), { recursive: true });
+    apmFound(state);
+    await host.commands.get('codeConductor.refresh')!();
+    const apm = await rowContract();
+    expect(labels(apm.all.map(({ node }) => node))).toEqual(expect.arrayContaining(['Own skills', 'Targets', 'Audit', 'Pack provenance']));
+    expect(apm.silent).toEqual([]);
+
+    host.trusted = false;
+    await host.commands.get('codeConductor.refresh')!();
+    const restricted = await rowContract();
+    expect(restricted.all.some(({ node }) => /Restricted Mode/.test(`${node.label} ${node.description ?? ''}`))).toBe(true);
+    expect(restricted.silent).toEqual([]);
+
+    host.trusted = true;
+    const other = join(temp, 'other'); mkdirSync(other);
+    host.folders = [{ uri: { fsPath: repository }, name: 'repository' }, { uri: { fsPath: other }, name: 'other' }];
+    host.listeners.get('folders')!({ added: [host.folders[1]], removed: [] });
+    await host.commands.get('codeConductor.refresh')!();
+    const multiRoot = await rowContract();
+    expect(multiRoot.all.some(({ node }) => node.command?.command === 'codeConductor.selectWorkspace')).toBe(true);
+    expect(multiRoot.all.some(({ node }) => node.contextValue === 'run')).toBe(false);
+    expect(multiRoot.silent).toEqual([]);
+
+    host.folders = [];
+    host.listeners.get('folders')!({ added: [], removed: [] });
+    await host.commands.get('codeConductor.refresh')!();
+    expect((await rowContract()).silent).toEqual([]);
+  });
+
+  it('records a planned run when planning a task, so the plan appears in Runs (#139)', async () => {
+    await setup(false);
+    host.inputs = ['  Add a test for subtract()  ']; host.picks = ['first'];
+    await host.commands.get('codeConductor.plan')!();
+    expect(host.tasks).toHaveLength(1);
+    // A run without --execute only plans and records; nothing is executed.
+    expect(cliArgs(host.tasks[0])).toEqual(['run', '--repo', '.', '--risk', 'R1', '--objective', 'Add a test for subtract()']);
+  });
+
+  it('asks for a repository instead of doing nothing when a command needs one (#139)', async () => {
+    const { run } = await setup(false);
+    const other = join(temp, 'other'); mkdirSync(other);
+    host.folders = [{ uri: { fsPath: run.task.repository }, name: 'repository' }, { uri: { fsPath: other }, name: 'other' }];
+    const vscode = await import('vscode');
+    const info = vi.mocked(vscode.window.showInformationMessage);
+    for (const command of ['codeConductor.plan', 'codeConductor.doctor', 'codeConductor.validate', 'codeConductor.auditPacks']) {
+      info.mockClear();
+      await host.commands.get(command)!();
+      expect(info, command).toHaveBeenCalledWith('Select which repository Architect Code Conductor should use.', 'Select Repository');
+    }
+    info.mockResolvedValueOnce('Select Repository' as any);
+    let offered: string[] = [];
+    host.picks = [(items: any[]) => { offered = items.map((item) => item.label); return undefined; }];
+    await host.commands.get('codeConductor.doctor')!();
+    expect(offered).toEqual(['repository', 'other']);
+    expect(host.tasks).toHaveLength(0);
+    // Picking one carries the command on, without running it again.
+    info.mockResolvedValueOnce('Select Repository' as any);
+    host.picks = [(items: any[]) => items.find((item) => item.label === 'repository')];
+    await host.commands.get('codeConductor.doctor')!();
+    expect(host.tasks).toHaveLength(1);
+    expect(cliArgs(host.tasks[0])).toEqual(['doctor', '.']);
+  });
+
+  it('binds a run action to what it does and explains a stale or foreign click (#139)', async () => {
+    const { run } = await setup(false);
+    (run.results as any[]).push(awaitingResult);
+    new RunStore(join(temp, 'home/runs')).saveManifest(run as any);
+    await host.commands.get('codeConductor.refreshRuns')!();
+    const action = rows().find((row: any) => row.contextValue === 'run').children.find((row: any) => row.command?.command === 'codeConductor.performAction');
+    expect(action.command.arguments).toEqual([run.runId, 0, expect.any(String)]);
+    const vscode = await import('vscode');
+    const warn = vi.mocked(vscode.window.showWarningMessage);
+    // The row was shown for an action the run no longer offers at that position.
+    await host.commands.get('codeConductor.performAction')!(run.runId, 0, JSON.stringify(['terminal', 'An action that was replaced', []]));
+    expect(warn.mock.calls.at(-1)?.[0]).toMatch(/no longer offered for run CC-test/);
+    await host.commands.get('codeConductor.performAction')!('CC-gone', 0, action.command.arguments[2]);
+    expect(warn.mock.calls.at(-1)?.[0]).toBe('Run CC-gone is not available for the selected repository. Refresh Runs.');
+    // The Next Actions picker rechecks too: the run changed while the picker was open.
+    host.picks = [(items: any[]) => { const store = new RunStore(join(temp, 'home/runs')); (run.results as any[]).length = 0; store.saveManifest(run as any); return items[0]; }];
+    await host.commands.get('codeConductor.nextActions')!(run.runId);
+    expect(warn.mock.calls.at(-1)?.[0]).toMatch(/no longer offered for run CC-test; the run changed while the list was open/);
+    (run.results as any[]).push(awaitingResult); new RunStore(join(temp, 'home/runs')).saveManifest(run as any);
+    const warnings = warn.mock.calls.length;
+    await host.commands.get('codeConductor.performAction')!(...action.command.arguments);
+    expect(warn.mock.calls.slice(warnings).map((call) => call[0])).not.toEqual(expect.arrayContaining([expect.stringMatching(/no longer offered|not available/)]));
+  });
+
+  it('loads the cockpit and names a malformed repository configuration instead of failing to activate (#139)', async () => {
+    await setup(false, (repository) => {
+      mkdirSync(join(repository, '.code-conductor'));
+      writeFileSync(join(repository, '.code-conductor/config.json'), '{ not json');
+    });
+    for (const view of ['codeConductor.overview', 'codeConductor.runs', 'codeConductor.workstation', 'codeConductor.policy']) expect(host.trees.has(view), view).toBe(true);
+    expect(host.commands.has('codeConductor.refresh')).toBe(true);
+    const status = host.statusItems.at(-1);
+    expect(status.text).toBe('$(warning) Conductor: Configuration error');
+    expect(status.tooltip).toContain('.code-conductor');
+    expect(status.tooltip).not.toContain('not json');
+    // Views that read configuration show the problem as a row instead of breaking.
+    const problem = overview().find((node: any) => node.label === 'This view could not be loaded');
+    expect(problem.tooltip).toContain('.code-conductor');
+    expect(problem.command.command).toBe('codeConductor.refresh');
+    expect(status.command).toBe('codeConductor.refresh');
+    expect((await rowContract()).silent).toEqual([]);
+    // Once the file is fixed, Refresh clears the error.
+    writeFileSync(join(host.folders[0].uri.fsPath, '.code-conductor/config.json'), '{ "version": 1 }');
+    await host.commands.get('codeConductor.refresh')!();
+    expect(host.statusItems.at(-1).text).not.toBe('$(warning) Conductor: Configuration error');
+    expect(overview().some((node: any) => node.label === 'This view could not be loaded')).toBe(false);
+    // The Overview toolbar's refresh (refreshRuns) must clear the status item too, not only the rows.
+    writeFileSync(join(host.folders[0].uri.fsPath, '.code-conductor/config.json'), '{ not json');
+    await host.commands.get('codeConductor.refresh')!();
+    expect(host.statusItems.at(-1).text).toBe('$(warning) Conductor: Configuration error');
+    writeFileSync(join(host.folders[0].uri.fsPath, '.code-conductor/config.json'), '{ "version": 1 }');
+    await host.commands.get('codeConductor.refreshRuns')!();
+    expect(host.statusItems.at(-1).text).not.toBe('$(warning) Conductor: Configuration error');
+    expect(overview().some((node: any) => node.label === 'This view could not be loaded')).toBe(false);
+  });
+
+  it('refreshes the Packs rows when APM metadata changes outside VS Code (#139)', async () => {
+    const { run } = await setup(false);
+    const repository = run.task.repository;
+    expect(host.watchers).toEqual(expect.arrayContaining([expect.objectContaining({ base: host.folders[0], pattern: '{apm.yml,apm.lock.yaml,.apm,.apm/skills,.apm/skills/*}' })]));
+    writeFileSync(join(repository, 'apm.lock.yaml'), 'lockfile_version: "1"\ndependencies: []\n');
+    const changes = host.changes.length;
+    host.listeners.get('apmCreate')!({ path: watcherPath(join(repository, 'apm.lock.yaml')) });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(host.changes.length).toBeGreaterThan(changes);
+    const packs = host.trees.get('codeConductor.workstation').getChildren().map((item: any) => item.node).find((node: any) => node.label === 'Packs');
+    expect(packs.description).toBe('APM');
   });
 });

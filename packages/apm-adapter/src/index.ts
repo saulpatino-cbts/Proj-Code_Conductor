@@ -1,6 +1,6 @@
 import { absolutePathEnvironment, resolveExecutable } from '@code-conductor/core/processes';
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
 import { join } from 'node:path';
 
 export interface ApmCommandResult {
@@ -74,8 +74,9 @@ export function apmAudit(root: string, options?: ApmRunOptions): ApmCommandResul
   return run(root, ['audit', '--ci', '--policy', './apm-policy.yml', '--no-fail-fast'], options);
 }
 
+/** A regular apm.lock.yaml file is present (not a folder or a symlink). Its content is not checked. */
 export function apmLockPresent(root: string): boolean {
-  return existsSync(join(root, 'apm.lock.yaml'));
+  try { return lstatSync(join(root, 'apm.lock.yaml')).isFile(); } catch { return false; }
 }
 
 export {

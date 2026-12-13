@@ -30,18 +30,38 @@ commands or run navigation. Foreign, legacy and missing-repository manifests are
 excluded from the selected repository; their local records remain available via
 the CLI. Repository association is never inferred from an objective.
 
+A command that needs a repository never does nothing: with no folder open it says
+so, and in a multi-root workspace it offers **Select Repository** and continues once
+one is picked.
+
 Extension-launched task completion refreshes Runs and open read-only summaries.
 Task events are correlated by the extension-generated launch ID, so cloned
 execution wrappers do not leave a completed task displayed as running.
 The last task process outcome is shown separately from run readiness. A task
-ending without an exit status is unverified/cancelled, never successful.
+ending without an exit status is unverified/cancelled, never successful. When
+several tasks run in one repository, the worst outcome (failed, then cancelled,
+then succeeded) is shown once the last one ends.
+
+**Plan a Task** runs a dry `ccon run` (without `--execute`): it saves the plan and a
+`run.planned` event, so the run appears in Runs as "Planned only · nothing was
+executed". It starts no gates, worktree or model. A run's action rows carry the
+action's identity; if the run changed since the list was shown, the row or picker
+asks you to refresh and choose again instead of acting on a different action.
+
+The Workstation **Packs** row follows changes to `apm.yml`, `apm.lock.yaml` and
+`.apm/` in each workspace folder without a refresh. A malformed
+`.code-conductor/config.json` does not stop activation: the status bar says
+"Conductor: Configuration error", views that read configuration show one row naming
+the file, and clicking either, or the Overview's Refresh, reads it again.
 Configuration links show effective values from the policy loader, including
 packaged defaults and allowed preferences, with source paths and SHA-256 hashes.
 They create no repository files.
 
-Validation still required: installed VSIX click-through on Windows and Linux,
-including task cancellation, open-summary refresh, repository switching and
-packaged-default navigation in an unrelated empty repository.
+Installed-VSIX click-throughs on Windows covered task outcomes including
+cancellation, repository switching and packaged-default navigation in an unrelated
+empty repository ([evidence](validation/2026-12-12-windows-vsix-clickthrough.md)).
+Still required: an open summary refreshing when its run changes, checked in a
+window, and all of this on a second host (Linux or macOS) with the current build.
 
 ## Execution overview
 

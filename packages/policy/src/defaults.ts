@@ -45,7 +45,9 @@ function loadPreferences(root: string, source: 'user' | 'workspace', roles: Role
   if (!entry) return undefined;
   if (entry.isSymbolicLink()) throw new Error(`Symlink configuration overrides are not supported: ${path}`);
   const bytes = readBounded(path, 65536);
-  const value: unknown = JSON.parse(bytes.toString('utf8'));
+  let value: unknown;
+  // The parser's message can quote the file; name the file instead.
+  try { value = JSON.parse(bytes.toString('utf8')); } catch { throw new Error(`Configuration is not valid JSON: ${path}`); }
   assertPlain(value, 'Configuration');
   if (value.version !== 1 || Object.keys(value).some((key) => !['version', 'rolePreferences', 'disabledHarnesses'].includes(key))) throw new Error(`Unsupported override fields/version: ${path}`);
   if (value.rolePreferences !== undefined) {

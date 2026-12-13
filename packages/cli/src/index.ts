@@ -24,6 +24,18 @@ import { terminalSafeJson, terminalText } from './terminal-text.js';
 const VERSION = '0.2.0';
 function hasCommand(command: string): boolean { const probe = process.platform === 'win32' ? 'where' : 'which'; return spawnSync(probe, [command], { stdio: 'ignore' }).status === 0; }
 function getOption(args: string[], name: string): string | undefined { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : undefined; }
+/**
+ * Whether `flag` was given on its own. A value of one of `valueOptions` is skipped, so an
+ * objective that reads "--execute" stays text and never switches planning into execution.
+ */
+function hasFlag(args: string[], flag: string, valueOptions: readonly string[]): boolean {
+  for (let index = 0; index < args.length; index += 1) {
+    if (valueOptions.includes(args[index]!)) { index += 1; continue; }
+    if (args[index] === flag) return true;
+  }
+  return false;
+}
+const RUN_VALUE_OPTIONS = ['--repo', '--objective', '--risk', '--specializations', '--gate-profiles', '--tool-output', '--approval-ttl'] as const;
 function listOption(args: string[], name: string): string[] { return getOption(args, name)?.split(',').map((value) => value.trim()).filter(Boolean) ?? []; }
 
 function printValidation(root: string): number {
@@ -185,7 +197,7 @@ async function doctor(root: string): Promise<number> {
   for (const variable of BILLING_CREDENTIAL_VARIABLES) if (process.env[variable]) console.log(`WARN billing.api_credential_detected: ${variable} is set in this shell; Architect Code Conductor removes it from provider processes (subscription-first), but other tools may still use it. Value is intentionally not displayed.`);
   for (const variable of BILLING_ROUTING_VARIABLES) if (process.env[variable]) console.log(`WARN billing.provider_selection_detected: ${variable} is set in this shell and selects a separately billed provider, endpoint or credential; Architect Code Conductor removes it from provider processes (subscription-first). Value is intentionally not displayed.`);
   if (hasCommand('gh')) console.log(`${githubAuthStatus(root).ok ? 'OK' : 'WARN'} github-auth`);
-  if (hasCommand('apm')) { console.log(`${apmTargets(root).ok ? 'OK' : 'WARN'} apm-targets`); console.log(`${apmLockPresent(root) ? 'OK' : 'WARN'} apm-lock`); }
+  if (hasCommand('apm')) { console.log(`${apmTargets(root).ok ? 'OK' : 'WARN'} apm-targets`); console.log(apmLockPresent(root) ? 'OK apm-lock: apm.lock.yaml is present; its integrity is not checked here (run `ccon apm-audit .`)' : 'WARN apm-lock: no apm.lock.yaml'); }
   const inventory = inventoryNativeCustomizations(root);
   const count = (kind: string, scope: string): number => inventory.entries.filter((entry) => entry.kind === kind && entry.scope === scope).length;
   console.log(`INFO native-inventory: project agents=${count('agent', 'project')} skills=${count('skill', 'project')}; user agents=${count('agent', 'user')} skills=${count('skill', 'user')}${inventory.truncated ? ' (truncated)' : ''}. Details: ccon agents`);
@@ -215,7 +227,7 @@ function plan(args: string[]): number {
 async function run(args: string[]): Promise<number> {
   const root = resolve(getOption(args, '--repo') ?? '.'); const objective = getOption(args, '--objective')?.trim(); const risk = (getOption(args, '--risk') ?? 'R1') as RiskClass;
   if (!objective) { console.error('ERROR run.objective_required: --objective is required and must contain text, not only spaces.'); return 2; }
-  const execute = args.includes('--execute'); const workstation = new WorkstationStore();
+  const execute = hasFlag(args, '--execute', RUN_VALUE_OPTIONS); const workstation = new WorkstationStore();
   const toolOutput = getOption(args, '--tool-output');
   if (toolOutput !== undefined && !(TOOL_OUTPUT_MODES as readonly string[]).includes(toolOutput)) { console.error(`ERROR run.tool_output_invalid: --tool-output takes ${TOOL_OUTPUT_MODES.join(' or ')}.`); return 2; }
   // How long an approval prompt may wait for the person, in whole minutes (default 15). A
@@ -224,7 +236,7 @@ async function run(args: string[]): Promise<number> {
   const approvalTtlMinutes = ttlOption === undefined ? undefined : Number(ttlOption);
   if (approvalTtlMinutes !== undefined && (!Number.isInteger(approvalTtlMinutes) || approvalTtlMinutes < 1 || approvalTtlMinutes > 24 * 60)) { console.error('ERROR run.approval_ttl_invalid: --approval-ttl takes a whole number of minutes from 1 to 1440.'); return 2; }
   const task = createTask(objective, risk, root, listOption(args, '--specializations'));
-  const outcome = await executeTask(root, task, { execute, keepWorktrees: !args.includes('--cleanup-worktrees'), isHarnessTrusted: (harness, mode, surface, clientVersion) => workstation.isTrusted(harness, mode, surface ?? 'cli', clientVersion), approver: new TerminalApprover(), ...(listOption(args, '--gate-profiles').length ? { gateProfiles: listOption(args, '--gate-profiles') } : {}), ...(toolOutput ? { toolOutput: toolOutput as ToolOutputMode } : {}), ...(approvalTtlMinutes !== undefined ? { approvalTtlMs: approvalTtlMinutes * 60_000 } : {}) });
+  const outcome = await executeTask(root, task, { execute, keepWorktrees: !hasFlag(args, '--cleanup-worktrees', RUN_VALUE_OPTIONS), isHarnessTrusted: (harness, mode, surface, clientVersion) => workstation.isTrusted(harness, mode, surface ?? 'cli', clientVersion), approver: new TerminalApprover(), ...(listOption(args, '--gate-profiles').length ? { gateProfiles: listOption(args, '--gate-profiles') } : {}), ...(toolOutput ? { toolOutput: toolOutput as ToolOutputMode } : {}), ...(approvalTtlMinutes !== undefined ? { approvalTtlMs: approvalTtlMinutes * 60_000 } : {}) });
   console.log(JSON.stringify({ runId: outcome.plan.runId, execute, manifestPath: outcome.manifestPath, mergeDecision: outcome.manifest.mergeDecision, assignments: outcome.plan.assignments.map((a) => ({ role: a.role, harness: a.harness, surface: a.surface, stance: a.stance, authority: a.authority })), approvals: (outcome.manifest.approvals ?? []).map((a) => ({ action: a.action, recipient: a.recipient, status: a.status, requestDigest: a.requestDigest })), nextActions: nextActions(outcome.manifest, { worktreeRoot: defaultWorktreeRoot() }).map(presentAction), pendingExternal: outcome.pendingExternal.map((a) => a.id), worktrees: outcome.worktrees.map((w) => ({ path: w.path, branch: w.branch, baseSha: w.baseSha })) }, null, 2));
   return outcome.manifest.mergeDecision && outcome.manifest.mergeDecision.decision !== 'ready' ? 1 : 0;
 }
