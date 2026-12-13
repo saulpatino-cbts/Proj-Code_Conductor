@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { RunStore } from '../../packages/evidence/src/index.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 const host = vi.hoisted(() => ({
-  watchers: [] as any[], pickOptions: [] as any[], trusted: true, remoteName: undefined as string | undefined, cloneTaskExecutions: false, dialogs: [] as any[], picks: [] as any[], opened: [] as any[], tasks: [] as any[], folders: [] as any[], commands: new Map<string, (...args: any[]) => any>(), trees: new Map<string, any>(), providers: new Map<string, any>(), documents: new Map<string, any>(), listeners: new Map<string, (event: any) => any>(), changes: [] as any[], prompts: 0, statusItems: [] as any[],
+  watchers: [] as any[], pickOptions: [] as any[], trusted: true, remoteName: undefined as string | undefined, cloneTaskExecutions: false, dialogs: [] as any[], picks: [] as any[], opened: [] as any[], tasks: [] as any[], folders: [] as any[], commands: new Map<string, (...args: any[]) => any>(), trees: new Map<string, any>(), providers: new Map<string, any>(), documents: new Map<string, any>(), listeners: new Map<string, (event: any) => any>(), changes: [] as any[], prompts: 0, statusItems: [] as any[], inputs: [] as any[], inputOptions: [] as any[],
 }));
 vi.mock('vscode', async () => {
   const { URI } = await import('vscode-uri');
@@ -35,7 +35,7 @@ vi.mock('vscode', async () => {
       createStatusBarItem: () => { const item: any = { show() {}, dispose() {} }; host.statusItems.push(item); return item; },
       registerTreeDataProvider: (id: string, tree: any) => { host.trees.set(id, tree); return disposable(); },
       showOpenDialog: async () => { host.prompts += 1; return host.dialogs.shift(); },
-      showInputBox: async () => { host.prompts += 1; return undefined; },
+      showInputBox: async (options?: any) => { host.prompts += 1; host.inputOptions.push(options); return host.inputs.shift(); },
       showQuickPick: async (items: any[], options?: any) => { host.pickOptions.push(options); const value = host.picks.shift(); return typeof value === 'function' ? value(items) : value === 'first' ? items[0] : value; },
       showTextDocument: async () => {},
       showErrorMessage: vi.fn(), showWarningMessage: vi.fn(), showInformationMessage: vi.fn(),
@@ -72,7 +72,7 @@ afterEach(() => {
   if (temp) rmSync(temp, { recursive: true, force: true });
   host.folders = []; host.commands.clear(); host.trees.clear(); host.providers.clear(); host.documents.clear(); host.listeners.clear(); host.changes = [];
   host.trusted = true; host.remoteName = undefined; host.dialogs = []; host.picks = []; host.prompts = 0; host.opened = []; host.tasks = [];
-  host.cloneTaskExecutions = false; host.watchers = []; host.pickOptions = []; host.statusItems = [];
+  host.cloneTaskExecutions = false; host.watchers = []; host.pickOptions = []; host.statusItems = []; host.inputs = []; host.inputOptions = [];
   vi.restoreAllMocks();
   vi.unstubAllEnvs(); vi.useRealTimers();
 });
@@ -492,6 +492,16 @@ describe('extension task, evidence and knowledge events', () => {
     expect(clients.description).toBe(`${clients.children.filter((node: any) => node.icon === 'pass').length} installed`);
     expect(clients.children.filter((node: any) => node.icon === 'pass').map((node: any) => node.label)).not.toContain('OpenAI Codex');
     expect(overview().find((node: any) => node.label.startsWith('Workstation:')).description).toBe(clients.description.replace(' installed', ' AI client(s) installed'));
+  });
+  it('does not plan a task whose objective is only spaces', async () => {
+    await setup(false);
+    host.inputs = ['   \t  '];
+    await host.commands.get('codeConductor.plan')!();
+    const validate = host.inputOptions[0].validateInput;
+    expect(validate('   ')).toMatch(/spaces alone are not a task/);
+    expect(validate('  Add a test for subtract()  ')).toBeUndefined();
+    expect(host.pickOptions).toHaveLength(0);
+    expect(host.tasks).toHaveLength(0);
   });
   it('provides repository selection and honest optional APM status in the sidebar', async () => {
     const { run } = await setup(false);
