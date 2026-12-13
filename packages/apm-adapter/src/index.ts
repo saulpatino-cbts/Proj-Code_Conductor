@@ -1,6 +1,6 @@
 import { absolutePathEnvironment, resolveExecutable } from '@code-conductor/core/processes';
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync } from 'node:fs';
+import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 
 export interface ApmCommandResult {

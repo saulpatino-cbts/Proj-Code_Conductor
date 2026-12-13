@@ -28,7 +28,7 @@ function setup() {
 
 describe('ccon run without --execute, as Plan a Task uses it', () => {
   it.skipIf(process.platform === 'win32')('records a planned run, executes nothing and creates no worktree folder (#139)', () => {
-    const { repo, home, cli, git } = setup();
+    const { home, cli, git } = setup();
     const result = cli('run', '--repo', '.', '--risk', 'R1', '--objective', 'Add a test for subtract()');
     expect(result.status, result.stderr).toBe(0);
     const output = JSON.parse(result.stdout);
