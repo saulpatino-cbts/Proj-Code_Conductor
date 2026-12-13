@@ -85,7 +85,7 @@ Each acceptance criterion of #139 was checked against the evidence above, the co
 | 4. A packaged default opens read-only with its origin and writes nothing | Met (above). | Met. |
 | 5. Doctor, client state and APM counts claim nothing from installation alone | Partly met. Doctor printed `OK apm-lock` for any file named `apm.lock.yaml`, even malformed or a folder. | Met. Doctor says the lock "is present; its integrity is not checked here (run `ccon apm-audit .`)", and a folder with that name is not a lock. |
 | 6. Activation starts no provider, APM or MCP process | Met (above). A malformed `.code-conductor/config.json` stopped activation. | Met. Activation continues; the status bar says "Conductor: Configuration error", and views that read configuration show one row naming the file. Watching APM files adds file watchers only, no process. |
-| 7. Packaged VSIX tested on Windows and another host, or host validation marked outstanding; tested in an unrelated empty repository | Windows met, empty repository met. The other host was the Marketplace 0.2.0 package on Linux (2026-12-10), not this build. | Unchanged. **A second host for this build is outstanding**: the WSL distribution here has no display server or Linux VS Code, and installing them needs the owner's approval. |
+| 7. Packaged VSIX tested on Windows and another host, or host validation marked outstanding; tested in an unrelated empty repository | Windows met, empty repository met. The other host was the Marketplace 0.2.0 package on Linux (2026-12-10), not this build. | Met. The same build passed on Linux arm64 (Ubuntu 26.04 under WSL, VS Code 1.150.0); see "Second host" below. |
 
 **Window checks of this build** (VS Code 1.150.0, Windows 11 ARM64; `extension.js` `d3b88941…`, `ccon.js` `d0284f8f…`):
 - **Plan a Task** with R0 in `repo-a`: the task showed `"execute": false` and `"worktrees": []`. Without a refresh, Runs showed "Last task: succeeded" and the run, and the Overview showed it as the latest run. Expanding it showed "Planned only · nothing was executed". `repo-a` stayed clean with no extra worktree; the home held only that run, with the single event `run.planned`, and no `worktrees` folder.
@@ -99,9 +99,19 @@ Each acceptance criterion of #139 was checked against the evidence above, the co
 - Fixed (Antigravity): **Select Repository** now continues the command; the row-contract test checks results, not only registration; the configuration-error status runs Refresh; the error row's label no longer assumes the cause; watchers are rooted in each workspace folder.
 - Not fixed, recorded as a risk: runs are matched to a repository by its canonical path. A different repository cloned later into a path an earlier repository used would show that earlier repository's runs. Telling them apart needs a durable repository identity, which is a design decision for the owner.
 
+## Second host: Linux arm64, 2026-12-13
+
+The same build (`extension.js` `d3b88941…`, `ccon.js` `d0284f8f…`, built from `8fc4b1e`) was installed in VS Code 1.150.0 for Linux arm64 on Ubuntu 26.04 under WSL, shown on the desktop through WSLg. VS Code came from Microsoft's arm64 tarball and ran with `--disable-gpu`; the shared libraries it lacked (`libnspr4`, `libnss3`, `libasound2t64`) were unpacked into the user's home folder, without root. The window used an isolated profile, workspace trust disabled, and an unrelated scratch repository with one commit. Input was sent with `xdotool` to that window only.
+
+- Activation: the Conductor views loaded and the status bar said "Conductor: Setup". Workstation reported this host as it is: GitHub CLI missing (required), Codex installed.
+- **Plan a Task** with R1: without a refresh, Runs showed "Last task: succeeded" and the run, and the Overview showed it as the latest run. `git status --porcelain` in the repository stayed empty and `git worktree list` showed only the main checkout.
+- `{ broken` in `.code-conductor/config.json` and **Refresh Local Discovery**: the window stayed loaded, the status bar said "Conductor: Configuration error", and Overview and Workstation showed "This view could not be loaded". After the file was changed to `{"version":1}`, the Runs title's **Refresh** (`codeConductor.refreshRuns`) restored both views and the status bar went to "Conductor: Setup" (Setup, not Ready, because the GitHub CLI is missing on this host).
+- A first attempt appeared to fail: "Refresh Runs" is not in the Command Palette, so typing it there ran the top match, **Focus on Runs View**. Clicking the title button worked. This was a harness error, not a defect.
+- Not repeated on this host: the multi-root **Select Repository** check (passed on Windows above).
+
 ## Not covered
 
-- A second host for the 2026-12-13 build (criterion 7), above.
+- The multi-root check on the second host; it passed on Windows.
 - A different repository later cloned at a path an earlier repository used, above.
 - Ending a task with Ctrl+C in its terminal. That reports an exit code, so it shows as failed, not cancelled.
 - Doctor's trusted state after a passing smoke test, a client signed in with a separately billed key, and APM counts in a repository with packs.
