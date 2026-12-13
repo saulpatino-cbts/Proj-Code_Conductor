@@ -109,7 +109,31 @@ The same build (`extension.js` `d3b88941…`, `ccon.js` `d0284f8f…`, built fro
 - A first attempt appeared to fail: "Refresh Runs" is not in the Command Palette, so typing it there ran the top match, **Focus on Runs View**. Clicking the title button worked. This was a harness error, not a defect.
 - Not repeated on this host: the multi-root **Select Repository** check (passed on Windows above).
 
+## Re-audit after #140, #141 and #142, 2026-12-13
+
+Between the first audit (merge `8fc4b1e`) and `0137aa0`, #140, #141 and #142 added about 1,950 lines to `apps/vscode` and `tests/vscode`: pull request and checks rows, connected knowledge rows and commands, the Packs **Related knowledge** row and new Command Palette commands. Each criterion was checked again on `0137aa0`. No product defect was found, so only tests changed. Every new test was checked with a red check: the source was mutated, the test failed, and the source was restored.
+
+| Criterion | Evidence on `0137aa0` | Red checks |
+|---|---|---|
+| 1. A plan appears without a refresh; failed or cancelled is never shown as succeeded | The existing tests still pass. | A later success hiding an earlier failure, and a cancelled task shown as succeeded, each fail the suite. |
+| 2. Runs are scoped to the selected repository | The existing tests still pass. The path-reuse risk is unchanged and moved to [#260](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/260). | Matching every run to every repository fails the suite. |
+| 3. Every row and command gives a result | New test: with knowledge connected, a pull request link and packs, every row of the four views gives a visible result, including **Pull request #7**, **Checks**, **Find knowledge by source**, **Search note text**, **Disconnect knowledge vault** and both **Related knowledge** rows. Every contributed command not hidden from the Command Palette, run with no arguments, also gives one. Knowledge and APM state are reset before each command, and no message shown may contain crash text. | Silencing the pull request row, **Search Knowledge** or **Inspect Orchestrator** each fails with "no visible result". |
+| 4. A packaged default opens read-only | Unchanged; the existing tests still pass. | Not repeated. |
+| 5. No overclaim | Unchanged; the existing tests still pass. The live trusted and billed-key states moved to [#261](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/261). | Not repeated. |
+| 6. Activation starts no provider, APM or MCP process | New test, warm start (the cached discovery and the workspace fingerprint match the last launch): with knowledge connected, packs and a pull request link, activation, rendering all four views and 6 seconds of timers (the refresh debounce and one run-store poll) start no process through any `child_process` launcher, no task and no vault scan, and the start is recorded as `warm`. New test, first run, on every platform: the only processes are `which` (`where` on Windows) PATH probes, one per command name, with no shell and a 2-second limit, even when every probe finds its command and the views are rendered. | Rediscovering on a warm start, or probing through a shell, each fails a test. |
+| 7. VSIX on Windows and another host | Unchanged from the first audit. The macOS host and the screenshots or recording that #139 asked for moved to [#262](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/262). | Not applicable. |
+
+**What the first audit said, corrected:** "Activation starts no provider, APM or MCP process" holds. "Starts no process" does not hold on a first run or after a configuration change: discovery then runs the PATH probes above. A warm start runs none (ADR 0008, items 5 and 6).
+
+**Reviewers.** Codex CLI (`codex exec -s read-only`) and Google Antigravity (`agy --mode plan --sandbox`, asked to answer from the patch without calling tools; earlier headless rounds were refused permission to read files) reviewed the patch read-only. Every claim was checked before acting on it.
+- Fixed: every `child_process` launcher (`spawn`, `spawnSync`, `exec`, `execSync`, `execFile`, `execFileSync`, `fork`) is now recorded, not only three; timers are advanced past the 5-second run-store poll; APM discovery is restored after Refresh so APM rows are swept; state is reset before each Command Palette command; the first-run probes are checked for one plain command name each, no duplicates, no shell and a time limit, on every platform and with every probe found; the warm test asserts that the start was recorded as warm; crash text in a shown message fails the test.
+- Checked and not changed: the extension and the packages it loads import only `spawn` and `spawnSync`, by name, from `node:child_process`; no default import or bare `child_process` specifier exists. A pull request row that passes on the origin warning in this sweep is acceptable here, because the exact GitHub URLs are asserted by the #140 tests. `resolveExecutable` only reads the file system.
+- Not changed, recorded: the warm fixture computes its fingerprint with the production function, so a fingerprint that stopped changing would not fail this test (`tests/vscode/startup.test.ts` covers fingerprint changes). The tree walk follows each node's `children` rather than calling `getChildren(item)`; the views build their children eagerly today. The vault check spies on `indexVault` and does not watch the file system.
+
 ## Not covered
+
+Follow-ups opened when #139 was closed: [#260](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/260) (path reuse), [#261](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/261) (Doctor trusted and billed-key states), [#262](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/262) (macOS and screenshots) and [#263](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/263) (Ctrl+C, workspace folder changes, APM counts).
+
 
 - The multi-root check on the second host; it passed on Windows.
 - A different repository later cloned at a path an earlier repository used, above.

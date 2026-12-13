@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpath
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { exec, execFile, execFileSync, execSync, fork, spawn, spawnSync } from 'node:child_process';
 import { RunStore } from '../../packages/evidence/src/index.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 const host = vi.hoisted(() => ({
@@ -76,9 +76,14 @@ vi.mock('vscode', async () => {
     },
   };
 });
-vi.mock('node:child_process', async (original) => ({ ...await original<typeof import('node:child_process')>(), spawnSync: vi.fn(() => ({ status: 1 })) }));
+vi.mock('node:child_process', async (original) => {
+  const actual = await original<typeof import('node:child_process')>();
+  // spawnSync is stubbed; the asynchronous launchers keep their behaviour but record each call.
+  return { ...actual, spawnSync: vi.fn(() => ({ status: 1 })), spawn: vi.fn(actual.spawn), execFile: vi.fn(actual.execFile), execFileSync: vi.fn(actual.execFileSync), exec: vi.fn(actual.exec), execSync: vi.fn(actual.execSync), fork: vi.fn(actual.fork) };
+});
 import * as knowledge from '../../apps/vscode/src/knowledge.js';
 import { activate } from '../../apps/vscode/src/extension.js';
+import { startupSnapshot } from '../../apps/vscode/src/startup.js';
 import { savePlan } from '../../packages/apm-adapter/src/install-plan-store.js';
 import type { InstallPlan } from '../../packages/apm-adapter/src/install-plan.js';
 import { reference } from '../../packages/apm-adapter/src/projection-preview.js';
@@ -93,7 +98,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs(); vi.useRealTimers();
 });
-async function setup(withStart: boolean, beforeActivate?: (repository: string) => void) {
+async function setup(withStart: boolean, beforeActivate?: (repository: string) => void, initialState?: (repository: string, temp: string) => Record<string, unknown>) {
   vi.useFakeTimers(); vi.setSystemTime(new Date('2026-10-28T01:00:00Z'));
   temp = mkdtempSync(join(tmpdir(), 'cc-host-'));
   const repository = join(temp, 'repository'); mkdirSync(repository);
@@ -105,7 +110,7 @@ async function setup(withStart: boolean, beforeActivate?: (repository: string) =
   if (withStart) writeFileSync(join(runPath, 'events.jsonl'), JSON.stringify({ runId, assignmentId: 'A', type: 'assignment.started', at: new Date().toISOString() }) + '\n');
   host.folders = [{ uri: { fsPath: repository }, name: 'repository' }];
   beforeActivate?.(repository);
-  const state = new Map<string, unknown>();
+  const state = new Map<string, unknown>(Object.entries(initialState?.(repository, temp) ?? {}));
   await activate({ subscriptions, extensionPath: extension, workspaceState: { get: (key: string) => state.get(key), update: async (key: string, value: unknown) => { if (value === undefined) state.delete(key); else state.set(key, value); } } } as any);
   return { runPath, run, state };
 }
@@ -1308,6 +1313,103 @@ process.exit(2);
     expect((await rowContract()).silent).toEqual([]);
   });
 
+  it.skipIf(process.platform !== 'linux')('keeps the row and command contract with knowledge connected, a pull request link and packs (#139 re-audit)', async () => {
+    const { run, runPath, state } = await setup(true);
+    const repository = run.task.repository;
+    // Rows added after #240: a run's pull request and checks, connected knowledge, and the Packs knowledge row.
+    writeFileSync(join(runPath, 'events.jsonl'), JSON.stringify({ at: new Date().toISOString(), runId: run.runId, type: 'pull_request.created', assignmentId: 'A', message: 'https://github.com/owner/repo/pull/7', data: { repository: 'github.com/owner/repo', head: 'c'.repeat(40), base: 'main' } }) + '\n');
+    writeFileSync(join(repository, 'apm.yml'), `name: r\ntargets: [codex]\ndependencies:\n  apm: [${reference('github-expert-engineer-pack')}]\n`);
+    writeFileSync(join(repository, 'apm.lock.yaml'), 'lockfile_version: "1"\ndependencies: []\n');
+    apmFound(state);
+    const vault = join(temp, 'vault'); mkdirSync(join(vault, 'project'), { recursive: true });
+    writeFileSync(join(vault, 'project', 'Note.md'), '---\n' + JSON.stringify({ code_conductor: { version: 1, id: 'note', kind: 'decision', repository, sources: [{ kind: 'file', path: 'apm.yml', sha256: 'a'.repeat(64) }, { kind: 'run', id: run.runId }], edges: [] } }) + '\n---\nProse.');
+    state.set(`codeConductor.knowledge.${encodeURIComponent(repository)}`, { vault, folder: 'project', repository });
+    await host.commands.get('codeConductor.refreshRuns')!();
+    await host.commands.get('codeConductor.refresh')!();
+    // Refresh re-probes the PATH (every probe misses in the test host); restore the found APM so its rows are swept too.
+    apmFound(state);
+    const contract = await rowContract();
+    const paths = contract.all.map(({ path }) => path);
+    for (const label of ['Pull request #7', 'Checks', 'Find knowledge by source', 'Search note text', 'Disconnect knowledge vault']) expect(paths.some((path) => path.endsWith(`› ${label}`)), label).toBe(true);
+    expect(paths.filter((path) => path.endsWith('› Related knowledge')).length).toBeGreaterThanOrEqual(2);
+    expect(contract.silent).toEqual([]);
+    // Every command the Command Palette shows, run with no arguments, acts or explains; none is a silent no-op.
+    state.set(`codeConductor.knowledge.${encodeURIComponent(repository)}`, { vault, folder: 'project', repository });
+    const vscode = await import('vscode');
+    const manifest = JSON.parse(readFileSync(join(process.cwd(), 'apps/vscode/package.json'), 'utf8')).contributes;
+    const hidden = new Set((manifest.menus.commandPalette as Array<{ command: string; when?: string }>).filter((item) => item.when === 'false').map((item) => item.command));
+    const messages = () => [vscode.window.showErrorMessage, vscode.window.showWarningMessage, vscode.window.showInformationMessage].reduce((sum, fn: any) => sum + fn.mock.calls.length, 0);
+    const silent: string[] = [];
+    for (const { command } of manifest.commands as Array<{ command: string }>) {
+      if (hidden.has(command)) continue;
+      const before = { opened: host.opened.length, tasks: host.tasks.length, prompts: host.prompts, changes: host.changes.length, messages: messages(), picks: host.pickOptions.length };
+      host.picks = [() => undefined]; host.inputs = [];
+      // Each command starts connected with packs found, so an earlier command (Disconnect) cannot change what a later one sees.
+      state.set(`codeConductor.knowledge.${encodeURIComponent(repository)}`, { vault, folder: 'project', repository }); apmFound(state);
+      try { await host.commands.get(command)!(); } catch (error) { silent.push(`${command} threw ${String(error)}`); continue; }
+      const visible = host.opened.length > before.opened || host.tasks.length > before.tasks || host.prompts > before.prompts || messages() > before.messages || host.pickOptions.length > before.picks || (command === 'codeConductor.refresh' && host.changes.length > before.changes);
+      if (!visible) silent.push(`${command} produced no visible result`);
+    }
+    expect(silent).toEqual([]);
+    const shownText = [vscode.window.showErrorMessage, vscode.window.showWarningMessage, vscode.window.showInformationMessage].flatMap((fn: any) => fn.mock.calls.map((call: unknown[]) => String(call[0])));
+    expect(shownText.filter((text) => /TypeError|ReferenceError|Cannot read propert|is not a function|is not iterable/.test(text))).toEqual([]);
+  });
+  it.skipIf(process.platform !== 'linux')('starts no process at activation or first render with knowledge connected, packs and a pull request link (#139 re-audit)', async () => {
+    const scan = vi.spyOn(knowledge, 'indexVault');
+    const launchers = [spawnSync, spawn, execFile, execFileSync, exec, execSync, fork].map((fn) => vi.mocked(fn as (...args: unknown[]) => unknown));
+    const { state } = await setup(true, (repository) => {
+      writeFileSync(join(repository, 'apm.yml'), `name: r\ntargets: [codex]\ndependencies:\n  apm: [${reference('github-expert-engineer-pack')}]\n`);
+      writeFileSync(join(repository, 'apm.lock.yaml'), 'lockfile_version: "1"\ndependencies: []\n');
+      const runPath = join(temp, 'home/runs/CC-test');
+      writeFileSync(join(runPath, 'events.jsonl'), JSON.stringify({ at: new Date().toISOString(), runId: 'CC-test', type: 'pull_request.created', assignmentId: 'A', message: 'https://github.com/owner/repo/pull/7', data: { repository: 'github.com/owner/repo', head: 'c'.repeat(40), base: 'main' } }) + '\n');
+      const vault = join(temp, 'vault'); mkdirSync(join(vault, 'project'), { recursive: true });
+      writeFileSync(join(vault, 'project', 'Note.md'), '---\n' + JSON.stringify({ code_conductor: { version: 1, id: 'note', kind: 'decision', repository, sources: [{ kind: 'issue', id: 'owner/repo#7' }], edges: [] } }) + '\n---\nProse.');
+      // Count only what activation and rendering start.
+      for (const fn of launchers) fn.mockClear();
+    }, (repository, root) => ({
+      [`codeConductor.knowledge.${encodeURIComponent(repository)}`]: { vault: join(root, 'vault'), folder: 'project', repository },
+      'codeConductor.startupDiscovery': { version: 4, capturedAt: '2026-10-28T01:00:00Z', commands: { apm: true }, extensions: {}, wrappers: {} },
+      // A warm start: the workspace fingerprint matches the one stored at the previous launch.
+      'codeConductor.startupFingerprint': startupSnapshot(repository).fingerprint,
+    }));
+    // Render every view once, as VS Code does when the sidebar is shown.
+    const walk = (items: any[]): any[] => items.flatMap((node) => [node, ...walk(node.children ?? [])]);
+    const shown = ['codeConductor.overview', 'codeConductor.runs', 'codeConductor.workstation', 'codeConductor.policy'].flatMap((id) => walk(host.trees.get(id).getChildren().map((item: any) => item.node)));
+    // The layers added after #240 are really on screen, so this is not passing on an empty cockpit.
+    for (const label of ['Pull request #7', 'Find knowledge by source', 'Related knowledge']) expect(shown.some((node: any) => node.label === label), label).toBe(true);
+    // Let deferred work run too: the refresh debounce and one run-store poll (5 s).
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(state.get('codeConductor.startupMode')).toBe('warm');
+    expect(launchers.map((fn) => fn.mock.calls.map((call) => String(call[0])))).toEqual(launchers.map(() => []));
+    expect(host.tasks).toEqual([]);
+    expect(scan).not.toHaveBeenCalled();
+  });
+  it('limits a first-run activation to bounded PATH probes and starts no provider, APM or MCP process (#139 re-audit)', async () => {
+    const launchers = [spawnSync, spawn, execFile, execFileSync, exec, execSync, fork].map((fn) => vi.mocked(fn as (...args: unknown[]) => unknown));
+    // Every probe reports the command as found, so discovery also resolves each one; that must stay a file lookup.
+    vi.mocked(spawnSync).mockImplementation((() => ({ status: 0 })) as any);
+    let state: Map<string, unknown>;
+    try {
+      ({ state } = await setup(true, () => { for (const fn of launchers) fn.mockClear(); }));
+      const walk = (items: any[]): any[] => items.flatMap((node) => [node, ...walk(node.children ?? [])]);
+      for (const id of ['codeConductor.overview', 'codeConductor.runs', 'codeConductor.workstation', 'codeConductor.policy']) walk(host.trees.get(id).getChildren().map((item: any) => item.node));
+      await vi.advanceTimersByTimeAsync(6000);
+    } finally { vi.mocked(spawnSync).mockImplementation((() => ({ status: 1 })) as any); }
+    expect(state.get('codeConductor.startupMode')).toBe('first_run');
+    const probes = vi.mocked(spawnSync).mock.calls as unknown as Array<[string, string[], Record<string, unknown>]>;
+    // First-run discovery (ADR 0008 item 5) only asks the PATH whether a command exists, once per command, with a timeout.
+    const targets = probes.map(([, args]) => args);
+    expect(probes.length).toBeGreaterThan(1);
+    for (const [command, args, options] of probes) {
+      expect(command).toBe(process.platform === 'win32' ? 'where' : 'which');
+      expect(args).toHaveLength(1);
+      expect(args[0]).toMatch(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
+      expect(options).toMatchObject({ shell: false, timeout: 2000 });
+    }
+    expect(new Set(targets.map(([target]) => target)).size).toBe(targets.length);
+    expect(launchers.slice(1).map((fn) => fn.mock.calls)).toEqual(launchers.slice(1).map(() => []));
+    expect(host.tasks).toEqual([]);
+  });
   it('records a planned run when planning a task, so the plan appears in Runs (#139)', async () => {
     await setup(false);
     host.inputs = ['  Add a test for subtract()  ']; host.picks = ['first'];
