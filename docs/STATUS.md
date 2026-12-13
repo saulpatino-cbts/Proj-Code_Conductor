@@ -184,7 +184,14 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   fixed. A Doctor session showed installed, signed-in, not-signed-in, healthy and untrusted
   client states kept apart; the literal Markdown in tooltips it found is fixed, and Workstation
   no longer calls a client installed when only a Windows batch wrapper of it (npm's
-  `codex.cmd`) was found. Remaining: the trusted state after a smoke test.
+  `codex.cmd`) was found. An audit of every acceptance criterion on 2026-12-13, with Codex
+  and Antigravity as outside reviewers, found and fixed more gaps: **Plan a Task** now records
+  a planned run that appears in Runs, the worst outcome of concurrent tasks wins, run actions
+  are bound to their identity, commands ask for a repository instead of doing nothing, a
+  malformed `.code-conductor/config.json` no longer stops activation, Packs rows follow APM
+  file changes, and Doctor no longer calls a lock file verified. Remaining: a second host for
+  this build, a repository cloned at a path an earlier repository used, and the trusted
+  state after a smoke test.
 - [#140](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/140): remaining
   orchestration UX acceptance, source-linked evidence and desktop validation.
 - [#142](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/142): full APM

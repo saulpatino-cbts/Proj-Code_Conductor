@@ -4,6 +4,16 @@ All notable Code Conductor changes are recorded here. The project follows a pre-
 
 ## Unreleased
 
+- Close the gaps an audit of #139's acceptance criteria found, with Codex and Antigravity as outside reviewers ([evidence](docs/validation/2026-12-12-windows-vsix-clickthrough.md#audit-against-the-acceptance-criteria-2026-12-13)):
+  - **Plan a Task** now runs a dry `ccon run`, which saves the plan and a `run.planned` event, so the run appears in Runs when the task ends. It still starts no gates, worktree or model. A dry run no longer creates the worktree folder, and an objective such as `--execute` stays text.
+  - With several tasks in one repository, a failure or cancellation is no longer replaced by a success that ends later.
+  - A run's action rows and picker act only on the action that was shown; if the run changed, they ask you to refresh and choose again.
+  - Commands that need a repository no longer return silently: they say to open a folder, or offer **Select Repository** and continue.
+  - A malformed `.code-conductor/config.json` no longer stops activation. The status bar says "Conductor: Configuration error", views show one row naming the file, and the row, the status item and the Overview's Refresh all read it again.
+  - The Workstation **Packs** row follows `apm.yml`, `apm.lock.yaml` and `.apm/` changes without a refresh.
+  - Doctor says `apm.lock.yaml` is present and that its integrity is checked by `ccon apm-audit`, instead of `OK`, and a folder with that name is not a lock.
+  - A relative `CODE_CONDUCTOR_HOME` is resolved once, so the extension and its tasks use the same run store.
+
 - Refuse a task objective made only of whitespace (#139). `ccon plan` and `ccon run` accepted `--objective "   "`, exited 0 and planned a task with no words, and **Plan a Task** in VS Code passed such an objective on. Both commands now exit 2 with `ERROR plan.objective_required` (or `run.objective_required`), and the input box will not accept spaces alone. Objectives are stored without surrounding whitespace, and `createTask` refuses a blank objective from any caller. Found by the Windows click-through ([evidence](docs/validation/2026-12-12-windows-vsix-clickthrough.md)).
 
 - Stop calling a client **installed** in Workstation when only a Windows batch wrapper of it was found (#139), such as the `codex.cmd` that npm installs for Codex. Code Conductor starts clients without a shell, so it can neither start such a client nor check its sign-in, and Doctor already reported it as unavailable. The row now says "codex.cmd only · cannot start" with a warning icon, is left out of the installed counts, and its tooltip says how to fix it: a build of the client with an .exe on PATH, or VS Code connected to WSL. Local discovery records these wrappers with the same resolver the launcher uses, so the cached discovery from earlier versions is refreshed once.
