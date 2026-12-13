@@ -4,6 +4,11 @@ All notable Code Conductor changes are recorded here. The project follows a pre-
 
 ## Unreleased
 
+- Re-audit #139 after #140, #141 and #142 ([evidence](docs/validation/2026-12-12-windows-vsix-clickthrough.md#re-audit-after-140-141-and-142-2026-12-13)). No product defect was found; tests only:
+  - Every row and every Command Palette command gives a visible result with knowledge connected, a pull request link and packs.
+  - A warm start, with all views rendered, starts no process, task or vault scan. A first run starts only PATH probes (`which` or `where`), one per command, without a shell and with a time limit.
+  - The first audit's wording "starts no process" is corrected: discovery on a first run or after a configuration change runs those probes.
+  - #139 is closed; its remaining scope is tracked in #260–#263 (durable repository identity, live Doctor trusted state, macOS and screenshots, untested edges).
 - Close #140 and #141 after their audits. Their remaining scope is tracked in #251–#254 (Runs view data, re-plan and Gatekeeper links, missing tests, activation timing and a live VSIX walkthrough) and #254–#258 (knowledge: VSIX walkthrough, CLI diagnostics, Windows CI and platform support, an Agent entry point, a reviewed write workflow).
 - Re-audit #142 after #141 ([evidence](docs/validation/2026-12-13-issue-142-audit.md#re-audit-after-141-2026-12-13-later-the-same-day)): the Workstation **Packs** view gains **Related knowledge**, which lists the notes that declare `apm.yml` as a source and is shown only with the knowledge setting on, an `apm.yml` present, and a trusted local Linux workspace. Criterion 7 is partly met (manifest-level backlinks only). #142's remaining scope moved to #246 (planner use of packs), #247 (presets), #248 (per-pack and catalog backlinks) and #249 (live VSIX smoke before release claims).
 - Close gaps an audit of #141's acceptance criteria found ([evidence](docs/validation/2026-12-13-issue-141-audit.md), [walkthrough](docs/KNOWLEDGE-WALKTHROUGH.md)):

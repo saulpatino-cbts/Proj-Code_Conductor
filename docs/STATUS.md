@@ -190,8 +190,17 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   are bound to their identity, commands ask for a repository instead of doing nothing, a
   malformed `.code-conductor/config.json` no longer stops activation, Packs rows follow APM
   file changes, and Doctor no longer calls a lock file verified. The same build passed
-  on a second host, Linux arm64 under WSL. Remaining: a repository cloned at a path an
-  earlier repository used, and the trusted state after a smoke test.
+  on a second host, Linux arm64 under WSL. A re-audit after #140, #141 and #142
+  ([evidence](validation/2026-12-12-windows-vsix-clickthrough.md#re-audit-after-140-141-and-142-2026-12-13))
+  found no product defect and added tests: the row and Command Palette contract with
+  knowledge, a pull request and packs, and activation without processes on a warm start and
+  with PATH probes only on a first run. #139 is closed; its remaining scope moved to
+  follow-ups: a durable repository identity
+  ([#260](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/260)), live Doctor
+  trusted and billed-key states
+  ([#261](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/261)), macOS and
+  screenshots ([#262](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/262)) and
+  untested edges ([#263](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/263)).
 - [#140](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/140): an audit of
   every acceptance criterion on 2026-12-13
   ([evidence](validation/2026-12-13-issue-140-audit.md)) fixed three gaps: pull request and
