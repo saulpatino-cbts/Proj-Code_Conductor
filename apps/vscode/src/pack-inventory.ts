@@ -1,1 +1,1 @@
-export { packInventory, packInventoryText, type PackRecord, type PackInventory } from '@code-conductor/apm-adapter/pack-state';
+export { compareFiles, driftBudget, driftCount, lastVerifiedInstall, packInventory, packInventoryText, projectionDrift, type PackRecord, type PackInventory, type DriftBudget, type ProjectionDrift, type VerifiedInstall } from '@code-conductor/apm-adapter/pack-state';

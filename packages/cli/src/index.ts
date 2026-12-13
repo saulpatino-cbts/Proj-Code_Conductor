@@ -14,12 +14,13 @@ import { agentWorktreeRemovalProblem, defaultWorktreeRoot, redactSecrets, remove
 import { assertContract, type HandoffPacket, type RunManifest } from '@code-conductor/schemas';
 import { BILLING_CREDENTIAL_VARIABLES, BILLING_ROUTING_VARIABLES, configurationInsideRepository, createBuiltinAdapters, processSucceeded, providerEnvironment } from '@code-conductor/adapters';
 import { WorkstationStore, type HarnessTrustMode } from '@code-conductor/workstation';
-import { CatalogError, fetchPackCatalog, fetchCatalogSelections, locallyPresentCatalogVersions, PREVIEW_PACKS, previewPacks, planPackInstall, ManifestRefusal, type InstallAction, applyPackInstall, PlanRefusal, savePlan, type PreviewPack, apmAudit, apmLockPresent, apmTargets, apmVersion, inventoryNativeCustomizations, reportsSupportedApm, SUPPORTED_APM_VERSION } from '@code-conductor/apm-adapter';
+import { CatalogError, fetchPackCatalog, fetchCatalogSelections, locallyPresentCatalogVersions, PREVIEW_PACKS, previewPacks, planPackInstall, ManifestRefusal, type InstallAction, applyPackInstall, PlanRefusal, savePlan, type PreviewPack, apmAudit, auditRepositoryReadOnly, apmLockPresent, apmTargets, apmVersion, inventoryNativeCustomizations, reportsSupportedApm, SUPPORTED_APM_VERSION } from '@code-conductor/apm-adapter';
 import { detectRepositoryProfiles, loadMcpCatalog, selectMcpServers } from '@code-conductor/mcp';
 import { gh, githubAuthStatus, pullRequestStatus, summarizePullRequest, type PullRequestSummary } from '@code-conductor/github-gate';
 import { ContextOptimizer } from '@code-conductor/context-optimizer';
 import { TerminalApprover } from './approval-prompt.js';
 import { terminalSafeJson, terminalText } from './terminal-text.js';
+import { resolveExecutable } from '@code-conductor/core/processes';
 
 const VERSION = '0.2.0';
 function hasCommand(command: string): boolean { const probe = process.platform === 'win32' ? 'where' : 'which'; return spawnSync(probe, [command], { stdio: 'ignore' }).status === 0; }
@@ -534,17 +535,42 @@ function mcpList(args: string[]): number {
   }));
   console.log(JSON.stringify({ note: MCP_SELECTION_NOTE, profiles, allowSeparatelyBilledApi: allowApi, servers }, null, 2)); return 0;
 }
-function apmCheck(rootArg?: string): number {
+/**
+ * `ccon apm-audit`. On local Linux with bubblewrap it is the same audit an apply runs: the reviewed pack
+ * policy, the repository mounted read-only, a minimal environment. Elsewhere it falls back to native APM
+ * with the repository's own apm-policy.yml and says so; without that file nothing is started.
+ */
+async function apmCheck(rootArg?: string): Promise<number> {
   const root = resolve(rootArg ?? '.');
+  if (!resolveExecutable('apm').path) { console.error('ERROR apm.missing: APM executable must exist on an absolute PATH entry.'); return 1; }
+  // With bubblewrap, APM runs only inside the sandbox, which checks its version there first.
+  if (process.platform === 'linux' && resolveExecutable('bwrap').path) {
+    let audit: Awaited<ReturnType<typeof auditRepositoryReadOnly>>;
+    try { audit = await auditRepositoryReadOnly(root); }
+    catch (error) { console.error(terminalText(`ERROR apm.audit: ${error instanceof Error ? error.message : 'the sandboxed audit could not run'}`).text); return 1; }
+    console.log('Audit with the reviewed pack policy (the one applying a plan uses); the repository was mounted read-only and nothing was written.');
+    process.stdout.write(terminalText(audit.output).text);
+    if (audit.output && !audit.output.endsWith('\n')) process.stdout.write('\n');
+    const limits = [audit.timedOut ? 'it timed out' : '', audit.truncated ? 'output was cut at the capture limit' : ''].filter(Boolean).join('; ');
+    console.log(`${audit.passed ? 'PASSED' : `FAILED (exit ${audit.status ?? 'unknown'}${limits ? `; ${limits}` : ''})`}: output SHA-256 ${audit.outputSha256}. Passing does not authorize providers, paid APIs or MCP servers.`);
+    return audit.passed ? 0 : 1;
+  }
+  // The repository's own policy: a regular file in it, never a symlink to a policy elsewhere.
+  const policy = lstatSync(join(root, 'apm-policy.yml'), { throwIfNoEntry: false });
+  if (!policy?.isFile()) {
+    console.error(`ERROR apm.policy: this repository has no apm-policy.yml${policy ? ' that is a regular file (a symlink or folder is not accepted)' : ''}, and the reviewed pack policy audit needs local Linux or WSL with bubblewrap. No audit was started.`);
+    return 1;
+  }
   const version = apmVersion(root);
   if (version.errorCode === 'ENOENT') { console.error('ERROR apm.missing: APM executable must exist on an absolute PATH entry.'); return 1; }
   if (!version.ok || !reportsSupportedApm(version.stdout)) {
     console.error(`ERROR apm.version: this workflow requires APM ${SUPPORTED_APM_VERSION}. No audit was started.`);
     return 1;
   }
+  console.log('Native audit with this repository\'s own apm-policy.yml, without a sandbox (the reviewed pack policy audit needs local Linux or WSL with bubblewrap).');
   const result = apmAudit(root);
-  process.stdout.write(result.stdout);
-  process.stderr.write(result.stderr);
+  process.stdout.write(terminalText(result.stdout).text);
+  process.stderr.write(terminalText(result.stderr).text);
   return result.ok ? 0 : 1;
 }
 
@@ -685,12 +711,14 @@ switch (command) {
       } else {
         const applied = await applyPackInstall(repository, pack as PreviewPack, digest, { action, approver: new TerminalApprover() });
         console.log(terminalSafeJson(applied));
-        if (applied.status !== 'applied') { console.error(approvalBlocker(applied.approvals)); exitCode = 1; }
+        // Recomputing the plan audited only the staging copy; the repository itself was not audited.
+        if (applied.status === 'unchanged') console.error(terminalText(`Nothing to write: the repository already holds exactly what this plan would write. Nothing was approved or written, and the repository itself was not audited; to audit it, run: ccon apm-audit '${applied.repository.replace(/'/g, `'\\''`)}'`).text);
+        else if (applied.status !== 'applied') { console.error(approvalBlocker(applied.approvals)); exitCode = 1; }
       }
     } catch (error) { console.error(terminalText(error instanceof ManifestRefusal ? `Cannot plan this repository: ${error.message} No repository files were changed.` : error instanceof PlanRefusal ? error.message : error instanceof Error ? error.message : 'APM install failed.').text); exitCode = 1; }
     break;
   }
-  case 'apm-audit': exitCode = apmCheck(args[0]); break;
+  case 'apm-audit': exitCode = await apmCheck(args[0]); break;
   case 'github-gate': exitCode = githubGate(args); break;
   case 'pr': exitCode = await pullRequestCommand(args); break;
   case 'context-stats': exitCode = contextStats(); break;

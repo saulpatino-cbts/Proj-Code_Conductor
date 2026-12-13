@@ -328,7 +328,7 @@ export async function stagedNativeInstall(repository: string, selected: readonly
  * Native `apm audit` of the repository itself, with the reviewed pack policy, in the same sandbox:
  * the repository is mounted read-only, so the audit can observe the deployment but never change it.
  */
-export async function auditRepositoryReadOnly(repository: string): Promise<{ status: number | null; passed: boolean; outputSha256: string }> {
+export async function auditRepositoryReadOnly(repository: string): Promise<{ status: number | null; passed: boolean; outputSha256: string; output: string; timedOut: boolean; truncated: boolean }> {
   requireDescriptorLocation('APM deployment audit');
   const root = canonicalRoot(repository);
   const apm = resolveExecutable('apm').path; const bwrap = resolveExecutable('bwrap').path;
@@ -346,7 +346,9 @@ export async function auditRepositoryReadOnly(repository: string): Promise<{ sta
     const version = await execute(['--version'], 5000);
     if (!succeeded(version) || !reportsSupportedApm(version.stdout)) throw previewFailure('version', version);
     const audit = await execute(['audit', '--ci', '--policy', policy, '--no-fail-fast'], 120000);
-    return { status: audit.status, passed: succeeded(audit), outputSha256: audit.sha256 };
+    // Both streams, on separate lines; the digest covers them separately.
+    const output = `${audit.stdout}${audit.stdout && audit.stderr && !audit.stdout.endsWith('\n') ? '\n' : ''}${audit.stderr}`;
+    return { status: audit.status, passed: succeeded(audit), outputSha256: audit.sha256, output, timedOut: audit.timedOut, truncated: audit.truncated };
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 }
 

@@ -102,4 +102,29 @@ describe('provider-native inventory', () => {
     const inventory = inventoryNativeCustomizations(repo, scratch());
     expect(inventory.entries.map((entry) => entry.name)).not.toContain('escaped');
   });
+  it('does not scan a project folder that is itself a symlink, or one under a symlinked parent', (context) => {
+    const repo = scratch();
+    const outside = scratch();
+    write(join(outside, 'skills/escaped/SKILL.md'), '---\nname: escaped-root\ndescription: d\n---\n');
+    write(join(outside, 'agents/escaped.md'), '---\nname: escaped-parent\ndescription: d\n---\n');
+    if (!createTestSymlink(outside, join(repo, '.agents'), 'dir')) context.skip('This Windows environment does not permit creating symbolic links.');
+    mkdirSync(join(repo, '.claude'), { recursive: true });
+    createTestSymlink(join(outside, 'agents'), join(repo, '.claude/agents'), 'dir');
+    const names = inventoryNativeCustomizations(repo, scratch()).entries.map((entry) => entry.name);
+    expect(names).not.toContain('escaped-root');
+    expect(names).not.toContain('escaped-parent');
+  });
+  it('reads the lock bounded and never through a symlink, and survives a malformed lock', (context) => {
+    const repo = scratch();
+    write(join(repo, '.claude/agents/arch.md'), '---\nname: arch\ndescription: d\n---\n');
+    // A malformed lock used to throw out of the inventory (and so out of `ccon doctor`).
+    writeFileSync(join(repo, 'apm.lock.yaml'), ': this is : not [valid yaml\n');
+    expect(inventoryNativeCustomizations(repo, scratch())).toMatchObject({ lockPresent: true, unmanagedProjectPaths: ['.claude/agents/arch.md'] });
+    // A lock that claims the file but lives outside the repository is not read.
+    const outside = join(scratch(), 'apm.lock.yaml');
+    writeFileSync(outside, 'local_deployed_files: [.claude/agents/arch.md]\n');
+    rmSync(join(repo, 'apm.lock.yaml'));
+    if (!createTestSymlink(outside, join(repo, 'apm.lock.yaml'), 'file')) context.skip('This Windows environment does not permit creating symbolic links.');
+    expect(inventoryNativeCustomizations(repo, scratch()).unmanagedProjectPaths).toEqual(['.claude/agents/arch.md']);
+  });
 });

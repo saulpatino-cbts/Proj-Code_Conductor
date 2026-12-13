@@ -4,6 +4,14 @@ All notable Code Conductor changes are recorded here. The project follows a pre-
 
 ## Unreleased
 
+- Close the gaps an audit of #142's acceptance criteria found, with Codex and Antigravity as outside reviewers ([evidence](docs/validation/2026-12-13-issue-142-audit.md)):
+  - **Audit Packs** (`ccon apm-audit`) on local Linux or WSL with bubblewrap runs the sandboxed reviewed-policy audit an apply uses, so a repository needs no `apm-policy.yml`. Elsewhere it requires the repository's own regular policy file, says the audit is unsandboxed, and sanitizes the output. `apm --version` no longer runs outside the sandbox.
+  - The plan review shows each added file's exact content and a line diff for each replaced one. A saved plan whose digest no longer matches its contents is refused, and apply stops if the chosen plan changed after it was picked.
+  - Applying a plan with nothing to write reports `unchanged`, asks nothing and records no audit.
+  - A file that cannot be read while verifying an apply counts as not matching and is restored. Restoration and folder cleanup recheck the repository root and every ancestor, and never write or delete through a symlink.
+  - Pack rows compare deployed files with the lock's recorded hashes, and the **Audit** row names the newest passing audit an apply recorded and whether its files changed since. Evidence is read only from an owner-only folder, and a later apply left for inspection voids an earlier pass.
+  - The native-customization inventory reads `apm.lock.yaml` bounded and never through a symlink, and a malformed lock no longer crashes `ccon doctor`.
+
 - Close the gaps an audit of #139's acceptance criteria found, with Codex and Antigravity as outside reviewers ([evidence](docs/validation/2026-12-12-windows-vsix-clickthrough.md#audit-against-the-acceptance-criteria-2026-12-13)):
   - **Plan a Task** now runs a dry `ccon run`, which saves the plan and a `run.planned` event, so the run appears in Runs when the task ends. It still starts no gates, worktree or model. A dry run no longer creates the worktree folder, and an objective such as `--execute` stays text.
   - With several tasks in one repository, a failure or cancellation is no longer replaced by a success that ends later.

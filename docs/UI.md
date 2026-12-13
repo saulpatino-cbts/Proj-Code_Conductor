@@ -138,12 +138,32 @@ targets and recorded projection paths. Matching a reviewed GitHub mirror pin is
 shown as locked; absent or foreign/mismatched sources remain declared or mismatch.
 Malformed, symlinked and oversized metadata produces a diagnostic.
 
-**Audit Packs** invokes the existing CLI audit only on request in a trusted
-workspace. It requires APM 0.40.0, resolves the executable from absolute PATH
-entries only, and shows its bounded result in the task terminal. No APM process
-starts to populate the view. Audit status remains unknown in the static inventory;
-a lock or successful earlier terminal task never grants current integrity,
-provider authorization or runtime readiness.
+Each pack row compares the deployed files with the SHA-256 hashes the lock records
+for them (`deployed_file_hashes`) and says `files match the lock`, `N file(s)
+differ from the lock` (with a warning icon) or `no recorded hashes`. When the check
+limit is reached or some deployed files have no hash, it says how many it checked
+and why the rest were not compared, never `match`. The comparison never follows a
+symlink and is bounded (1,000 files and 64 MiB per refresh, 1 MiB per file).
+**Inspect Pack Provenance** lists each changed, missing or unsafe file and how to
+remediate: restore it from version control, or plan Update or Remove, which blocks
+on modified files instead of overwriting them. This is a content comparison, not
+an audit.
+
+**Audit Packs** invokes `ccon apm-audit .` only on request in a trusted
+workspace. It requires APM 0.40.0 and resolves the executable from absolute PATH
+entries only. On local Linux or WSL with bubblewrap it runs the same sandboxed
+audit an apply uses, with the reviewed pack policy and the repository mounted
+read-only, so a repository needs no `apm-policy.yml` of its own. Elsewhere it
+requires the repository's own `apm-policy.yml`, says the audit is unsandboxed,
+and starts nothing when the file is absent. No APM process starts to populate the
+view. The **Audit** row shows the newest passing audit recorded for this
+repository by an apply (from the owner-private evidence under
+`<conductor home>/apm-install`): `last passed <day> · files unchanged`, `last
+passed <day> · N file(s) changed since`, `last passed <day> · not all files
+compared`, or `no current passing audit`. A later apply left for inspection voids
+an earlier pass, and a standalone **Audit Packs** result is shown in the terminal,
+not recorded. A lock, matching pins or an earlier passing audit never
+grants current integrity, provider authorization or runtime readiness.
 
 **Preview Pack Projections** selects reviewed public packs and starts an explicit
 write-isolated Linux task to download/materialize Codex projections, audit the

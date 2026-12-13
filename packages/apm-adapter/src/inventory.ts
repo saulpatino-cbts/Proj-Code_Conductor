@@ -1,4 +1,4 @@
-import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, relative, sep } from 'node:path';
 import { parse } from 'yaml';
@@ -110,14 +110,32 @@ function tomlName(text: string): string | undefined {
 }
 
 const SMALL_FILE_BYTES = 256 * 1024;
+const LOCK_BYTES = 8 * 1048576;
+
+/** True when every folder from `base` down to `base/rel` is a real directory, none of them a symlink. */
+function realDirectoryPath(base: string, rel: string): boolean {
+  let current = base;
+  for (const part of rel.split('/')) {
+    current = join(current, part);
+    const stat = lstatSync(current, { throwIfNoEntry: false });
+    if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) return false;
+  }
+  return true;
+}
 
 /** Read a small text file through one descriptor: the size checked is the size read, and no final symlink is followed. */
-function readSmall(path: string): string {
-  let descriptor: number;
-  try { descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)); } catch { return ''; }
+function readSmall(path: string, limit = SMALL_FILE_BYTES): string {
+  let descriptor: number; let before: { dev: number; ino: number } | undefined;
+  // Windows has no O_NOFOLLOW, so there the descriptor is bound to the identity lstat saw, as readBoundedFile does.
+  try {
+    const link = process.platform === 'win32' ? lstatSync(path) : undefined;
+    if (link && (link.isSymbolicLink() || !link.isFile())) return '';
+    before = link;
+    descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  } catch { return ''; }
   try {
     const stat = fstatSync(descriptor);
-    if (!stat.isFile() || stat.size > SMALL_FILE_BYTES) return '';
+    if (!stat.isFile() || stat.size > limit || (before && (stat.dev !== before.dev || stat.ino !== before.ino))) return '';
     const buffer = Buffer.alloc(stat.size + 1);
     let length = 0;
     for (let read = -1; read !== 0 && length < buffer.length;) {
@@ -145,8 +163,11 @@ function agentEntryName(file: string, ecosystem: NativeEcosystem): string | unde
  */
 export function apmLockDeployedFiles(root: string): Set<string> | undefined {
   const lockPath = join(root, 'apm.lock.yaml');
-  if (!existsSync(lockPath)) return undefined;
-  const parsed = parse(readFileSync(lockPath, 'utf8')) as { local_deployed_files?: unknown; dependencies?: unknown; deployments?: unknown } | null;
+  if (!lstatSync(lockPath, { throwIfNoEntry: false })) return undefined;
+  // Bounded and never through a symlink. A lock that is present but cannot be read or parsed records
+  // nothing, so every project file counts as unmanaged: the conservative reading, never a crash.
+  let parsed: { local_deployed_files?: unknown; dependencies?: unknown; deployments?: unknown } | null;
+  try { parsed = parse(readSmall(lockPath, LOCK_BYTES), { logLevel: 'silent' }) as typeof parsed; } catch { parsed = null; }
   const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []);
   const files = strings(parsed?.local_deployed_files);
   for (const dependency of Array.isArray(parsed?.dependencies) ? parsed.dependencies : []) {
@@ -169,6 +190,9 @@ export function inventoryNativeCustomizations(root: string, home: string = homed
     if (!dirRel) return;
     const dir = join(base, dirRel);
     if (!existsSync(dir)) return;
+    // A project folder such as `.agents` linked elsewhere is not the repository's; user folders may be
+    // linked by a dotfiles manager and are still the user's own.
+    if (scope === 'project' && !realDirectoryPath(base, dirRel)) return;
     for (const file of walkFiles(dir, budget)) {
       let name: string | undefined;
       if (location.kind === 'skill') {
