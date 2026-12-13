@@ -208,9 +208,14 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   contents and diffs, a no-op apply reports `unchanged`, restoration never goes through a
   symlink, and the sidebar shows drift against the lock and the last passing audit. A real
   plan, apply and audit with APM 0.40.0 and bubblewrap passed in a WSL scratch repository
-  ([evidence](validation/2026-12-13-issue-142-audit.md)). Remaining: Obsidian source
-  backlinks (criterion 7, with #141), planner use of packs (needs the ADR 0019 decision),
-  presets, and the new rows in a live VS Code window.
+  ([evidence](validation/2026-12-13-issue-142-audit.md)). A re-audit after #141 added a
+  Packs **Related knowledge** row, so criterion 7 is partly met (manifest-level backlinks
+  only). #142 is closed; its remaining scope moved to follow-ups: planner use of packs
+  ([#246](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/246)), presets
+  ([#247](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/247)), per-pack and
+  catalog backlinks ([#248](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/248))
+  and the live VSIX smoke required before release claims
+  ([#249](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/249)).
 - [#141](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/141):
   knowledge is now opt-in and off by default, and **Set Up Knowledge Vault** creates the
   first notes in an empty vault through the Obsidian CLI after a full preview

@@ -1153,6 +1153,46 @@ process.exit(2);
     for (const path of [decision, issue, evidence]) expect(readFileSync(path, 'utf8')).toContain('Human-owned');
     } finally { vi.mocked(spawnSync).mockImplementation((() => ({ status: 1 })) as any); }
   });
+  it.skipIf(process.platform !== 'linux')('links the pack manifest and the notes that declare it, only with knowledge on (#142, #141)', async () => {
+    const { run, state } = await setup(false);
+    const repository = run.task.repository;
+    const manifest = `name: r\ntargets: [codex]\ndependencies:\n  apm: [${reference('github-expert-engineer-pack')}]\n`;
+    writeFileSync(join(repository, 'apm.yml'), manifest);
+    writeFileSync(join(repository, 'apm.lock.yaml'), 'lockfile_version: "1"\ndependencies: []\n');
+    const vault = join(temp, 'vault'); mkdirSync(join(vault, 'project'), { recursive: true });
+    const sha256 = createHash('sha256').update(manifest).digest('hex');
+    const notePath = join(vault, 'project', 'Pack choice.md');
+    writeFileSync(notePath, '---\n' + JSON.stringify({ code_conductor: { version: 1, id: 'pack-choice', kind: 'decision', repository, sources: [{ kind: 'file', path: 'apm.yml', sha256 }], edges: [] } }) + '\n---\nWhy we chose this pack.');
+    // An unrelated note, so a handler that ignored the source filter would be caught.
+    writeFileSync(join(vault, 'project', 'Unrelated.md'), '---\n' + JSON.stringify({ code_conductor: { version: 1, id: 'unrelated', kind: 'decision', repository, sources: [], edges: [] } }) + '\n---\nNot about packs.');
+    state.set(`codeConductor.knowledge.${encodeURIComponent(repository)}`, { vault, folder: 'project', repository });
+    await host.commands.get('codeConductor.refresh')!();
+    // Walk the views without clicking rows (clicking every row would also disconnect knowledge).
+    const nodes = (): any[] => { const walk = (items: any[]): any[] => items.flatMap((node) => [node, ...walk(node.children ?? [])]); return ['codeConductor.overview', 'codeConductor.runs', 'codeConductor.workstation', 'codeConductor.policy'].flatMap((id) => walk(host.trees.get(id).getChildren().map((item: any) => item.node))); };
+    // Only rows under Workstation → Packs.
+    const packChildren = (): any[] => nodes().find((node: any) => node.label === 'Packs')?.children ?? [];
+    const packRow = async () => packChildren().find((node: any) => node.label === 'Related knowledge');
+    const row = await packRow();
+    expect(row?.command).toEqual({ command: 'codeConductor.knowledge', title: 'Related knowledge', arguments: [undefined, 'file:apm.yml'] });
+    // From the Packs view to the note, and from the note back to apm.yml.
+    const only = (title: string) => (items: any[]) => { expect(items.map((item) => item.label)).toEqual([title]); return items[0]; };
+    host.picks = [only('Pack choice'), 'Open in editor'];
+    await host.commands.get(row.command.command)!(...row.command.arguments);
+    expect(host.opened.at(-1)?.fsPath).toBe(notePath);
+    host.picks = [only('Pack choice'), 'Open a source', (items: any[]) => { expect(items[0]).toMatchObject({ label: 'apm.yml', description: 'file · locally_matched' }); return items[0]; }];
+    await host.commands.get(row.command.command)!(...row.command.arguments);
+    expect(host.opened.at(-1)?.fsPath).toBe(realpathSync(join(repository, 'apm.yml')));
+    expect(readFileSync(notePath, 'utf8')).toContain('Why we chose this pack.');
+    // With knowledge off there is no row, and the pack view still works.
+    host.knowledgeSetting = false;
+    await host.commands.get('codeConductor.refresh')!();
+    expect(await packRow()).toBeUndefined();
+    expect(packChildren().some((node: any) => node.label === 'Targets')).toBe(true);
+    // Nor on a remote host, where knowledge cannot run.
+    host.knowledgeSetting = true; host.remoteName = 'ssh-remote';
+    await host.commands.get('codeConductor.refresh')!();
+    expect(await packRow()).toBeUndefined();
+  });
   it('opens with what the repository needs: decisions, next actions, the latest run, workstation and policy (#138)', async () => {
     const { run, runPath } = await setup(true);
     writeFileSync(join(runPath, 'manifest.json'), JSON.stringify({ ...run, results: [awaitingResult] }));
