@@ -180,8 +180,8 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   It also found and fixed a first run from a terminal staying hidden on a clean machine
   ([evidence](validation/2026-12-12-windows-vsix-clickthrough.md)). A follow-up session
   passed failed and cancelled tasks, multi-root repository selection, the three Refresh
-  buttons and Restricted Mode in a real window. Remaining: Doctor client states, and the
-  multi-root status bar wording noted in the evidence.
+  buttons and Restricted Mode in a real window; the multi-root status bar wording it noted is
+  fixed. Remaining: Doctor client states.
 - [#140](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/140): remaining
   orchestration UX acceptance, source-linked evidence and desktop validation.
 - [#142](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/142): full APM

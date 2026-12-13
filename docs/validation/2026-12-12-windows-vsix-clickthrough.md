@@ -54,7 +54,7 @@ This session used the same host and the package built from the change above (`ex
 | Restricted Mode in a real window | Passed. With Workspace Trust on, **Don't Trust** in Manage Workspace Trust switched the open `repo-a` window to Restricted Mode without a reload. The status bar showed "Conductor: Restricted Mode". The Overview showed "Repository: repo-a · Restricted Mode", "Workstation: not checked" and "Policy: not read". Workstation showed one **Restricted Mode** row. Runs kept listing the three runs, which come from the private run store, not the repository. **Doctor** started no task and said "Trust this workspace through VS Code before running…". Enter on the Workstation **Restricted Mode** row opened Manage Workspace Trust. After **Trust**, every view filled in again without a reload, and the status bar returned to "Conductor Ready". |
 
 **Observed, not fixed here:**
-- In a multi-root workspace with no repository selected, the status bar says "Conductor: No Workspace", although a workspace is open. "No repository selected" would match the views.
+- In a multi-root workspace with no repository selected, the status bar says "Conductor: No Workspace", although a workspace is open. "No repository selected" would match the views. Fixed after this session: the item now says "Conductor: No repository selected" and opens the repository picker (covered by a unit test, not re-checked in a window).
 - In Restricted Mode, the Workstation title still shows **Doctor** and **Refresh Local Discovery**. Doctor refuses with a clear message. `docs/UI.md` now says so, instead of implying that the buttons are replaced.
 - `ccon plan` accepts an objective made only of spaces and exits 0. The VS Code input box passes such an objective on.
 
