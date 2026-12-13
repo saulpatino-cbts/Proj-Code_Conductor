@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { RunStore } from '../../packages/evidence/src/index.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 const host = vi.hoisted(() => ({
-  watchers: [] as any[], pickOptions: [] as any[], trusted: true, remoteName: undefined as string | undefined, cloneTaskExecutions: false, dialogs: [] as any[], picks: [] as any[], opened: [] as any[], tasks: [] as any[], folders: [] as any[], commands: new Map<string, (...args: any[]) => any>(), trees: new Map<string, any>(), providers: new Map<string, any>(), documents: new Map<string, any>(), listeners: new Map<string, (event: any) => any>(), changes: [] as any[], prompts: 0,
+  watchers: [] as any[], pickOptions: [] as any[], trusted: true, remoteName: undefined as string | undefined, cloneTaskExecutions: false, dialogs: [] as any[], picks: [] as any[], opened: [] as any[], tasks: [] as any[], folders: [] as any[], commands: new Map<string, (...args: any[]) => any>(), trees: new Map<string, any>(), providers: new Map<string, any>(), documents: new Map<string, any>(), listeners: new Map<string, (event: any) => any>(), changes: [] as any[], prompts: 0, statusItems: [] as any[],
 }));
 vi.mock('vscode', async () => {
   const { URI } = await import('vscode-uri');
@@ -32,7 +32,7 @@ vi.mock('vscode', async () => {
       createFileSystemWatcher: (pattern: any) => { host.watchers.push(pattern); return { dispose() {}, onDidCreate: listen('fileCreate'), onDidChange: listen('fileChange'), onDidDelete: listen('fileDelete') }; },
     },
     window: {
-      createStatusBarItem: () => ({ show() {}, dispose() {} }),
+      createStatusBarItem: () => { const item: any = { show() {}, dispose() {} }; host.statusItems.push(item); return item; },
       registerTreeDataProvider: (id: string, tree: any) => { host.trees.set(id, tree); return disposable(); },
       showOpenDialog: async () => { host.prompts += 1; return host.dialogs.shift(); },
       showInputBox: async () => { host.prompts += 1; return undefined; },
@@ -72,7 +72,7 @@ afterEach(() => {
   if (temp) rmSync(temp, { recursive: true, force: true });
   host.folders = []; host.commands.clear(); host.trees.clear(); host.providers.clear(); host.documents.clear(); host.listeners.clear(); host.changes = [];
   host.trusted = true; host.remoteName = undefined; host.dialogs = []; host.picks = []; host.prompts = 0; host.opened = []; host.tasks = [];
-  host.cloneTaskExecutions = false; host.watchers = []; host.pickOptions = [];
+  host.cloneTaskExecutions = false; host.watchers = []; host.pickOptions = []; host.statusItems = [];
   vi.restoreAllMocks();
   vi.unstubAllEnvs(); vi.useRealTimers();
 });
@@ -447,6 +447,22 @@ describe('extension task, evidence and knowledge events', () => {
     expect(host.opened[0].fsPath).toBe(alphaPath);
     expect(readFileSync(alphaPath, 'utf8')).toBe(alphaText);
     expect(readFileSync(betaPath, 'utf8')).toBe(betaText);
+  });
+  it('says no repository is selected in the status bar of a multi-root workspace and offers the picker', async () => {
+    await setup(false);
+    const alpha = join(temp, 'alpha'); const beta = join(temp, 'beta'); mkdirSync(alpha); mkdirSync(beta);
+    host.folders = [{ uri: { fsPath: alpha }, name: 'alpha' }, { uri: { fsPath: beta }, name: 'beta' }];
+    await host.commands.get('codeConductor.refresh')!();
+    expect(host.statusItems.at(-1)).toMatchObject({ text: '$(folder) Conductor: No repository selected', command: 'codeConductor.selectWorkspace' });
+
+    host.picks = [(items: any[]) => items.find((item) => item.description === beta)];
+    await host.commands.get('codeConductor.selectWorkspace')!();
+    expect(host.statusItems.at(-1).text).not.toContain('No repository selected');
+    expect(host.statusItems.at(-1).command).toBe('codeConductor.doctor');
+
+    host.folders = [];
+    await host.commands.get('codeConductor.refresh')!();
+    expect(host.statusItems.at(-1)).toMatchObject({ text: '$(radio-tower) Conductor: No Workspace', command: 'codeConductor.doctor' });
   });
   it('provides repository selection and honest optional APM status in the sidebar', async () => {
     const { run } = await setup(false);

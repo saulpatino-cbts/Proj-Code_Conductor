@@ -706,8 +706,15 @@ async function initializeStartup(context: vscode.ExtensionContext): Promise<vsco
   status.command = 'codeConductor.doctor';
   const root = workspaceRoot();
   if (!root) {
-    status.text = '$(radio-tower) Conductor: No Workspace';
-    status.tooltip = 'Open a repository workspace to initialize Architect Code Conductor.';
+    if ((vscode.workspace.workspaceFolders?.length ?? 0) > 1) {
+      // A multi-root workspace is open but no repository is selected yet: match the views' wording.
+      status.text = '$(folder) Conductor: No repository selected';
+      status.tooltip = 'This workspace has several folders. Select the repository Architect Code Conductor works on.';
+      status.command = 'codeConductor.selectWorkspace';
+    } else {
+      status.text = '$(radio-tower) Conductor: No Workspace';
+      status.tooltip = 'Open a repository workspace to initialize Architect Code Conductor.';
+    }
     status.show();
     return status;
   }
