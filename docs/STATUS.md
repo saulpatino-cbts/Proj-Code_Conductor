@@ -214,8 +214,9 @@ open. See [APM workflows](APM-WORKFLOWS.md).
 - [#141](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/141):
   knowledge is now opt-in and off by default, and **Set Up Knowledge Vault** creates the
   first notes in an empty vault through the Obsidian CLI after a full preview
-  ([ADR 0023](adr/0023-optional-knowledge-layer-via-obsidian-cli.md)); it has not yet been
-  run against a real Obsidian install. On-demand note-text search added (no retained index). Remaining: native
+  ([ADR 0023](adr/0023-optional-knowledge-layer-via-obsidian-cli.md)). Its plan-and-write
+  path ran once against Obsidian 1.15.1 on 2026-12-13, through a test harness rather than the
+  VS Code command ([evidence](validation/2026-12-13-issue-140-audit.md#live-obsidian-run)). On-demand note-text search added (no retained index). Remaining: native
   navigation validation on a real install, and any note edit, regeneration or update
   workflow, which ADR 0023 leaves to its own reviewed slice. No automatic vault write is authorized
   by connection.
@@ -235,7 +236,7 @@ open. See [APM workflows](APM-WORKFLOWS.md).
 ## Limits to retain
 
 - Linux installed-VSIX command/document/task smoke passed as recorded above.
-  Clean Windows, exhaustive interactive click-through and real Obsidian walkthrough
+  Clean Windows, exhaustive interactive click-through and a real Obsidian walkthrough in VS Code
   remain outstanding. Mocked extension-host/URI tests are separate evidence.
 - Kiro modify remains fail-closed; Antigravity unattended execution stays blocked.
 - Context file reads and initial knowledge indexing require supported local Linux
