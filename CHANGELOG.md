@@ -4,6 +4,7 @@ All notable Code Conductor changes are recorded here. The project follows a pre-
 
 ## Unreleased
 
+- Re-audit #142 after #141 ([evidence](docs/validation/2026-12-13-issue-142-audit.md#re-audit-after-141-2026-12-13-later-the-same-day)): the Workstation **Packs** view gains **Related knowledge**, which lists the notes that declare `apm.yml` as a source and is shown only with the knowledge setting on, an `apm.yml` present, and a trusted local Linux workspace. Criterion 7 is partly met (manifest-level backlinks only). #142's remaining scope moved to #246 (planner use of packs), #247 (presets), #248 (per-pack and catalog backlinks) and #249 (live VSIX smoke before release claims).
 - Close gaps an audit of #141's acceptance criteria found ([evidence](docs/validation/2026-12-13-issue-141-audit.md), [walkthrough](docs/KNOWLEDGE-WALKTHROUGH.md)):
   - A knowledge note's declared sources can now be opened from **Browse Knowledge** with **Open a source**, after a fresh check that the note is unchanged:
     - a repository file opens in the editor, inside the repository with no symlinks or extra hard links and no credential-shaped text, labelled stale when it changed, and only when the editor holds the bytes that were checked;
