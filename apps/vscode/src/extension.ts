@@ -310,7 +310,8 @@ function runNode(runId: string): Node {
 
 function runNodes(): Node[] {
   const runs = runsDirectory();
-  if (!workspaceRoot()) return [{ label: 'Select a repository', icon: 'folder', command: { command: 'codeConductor.selectWorkspace', title: 'Select repository' } }];
+  // With no folder open the view stays empty, so VS Code shows its welcome and Open Folder.
+  if (!workspaceRoot()) return (vscode.workspace.workspaceFolders?.length ?? 0) > 1 ? [{ label: 'Select a repository', icon: 'folder', command: { command: 'codeConductor.selectWorkspace', title: 'Select repository' } }] : [];
   const outcome = taskOutcomes.get(workspaceRoot()!);
   const rows: Node[] = outcome ? [{ label: `Last task: ${outcome}`, icon: outcome === 'running' ? 'sync~spin' : outcome === 'succeeded' ? 'pass' : 'warning', tooltip: 'CLI process outcome; this is not a run readiness decision.' }] : [];
   try {
@@ -1110,6 +1111,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.selectWorkspace', async () => {
     const folders = vscode.workspace.workspaceFolders ?? [];
+    if (!folders.length) {
+      // An empty picker would say nothing; say what to do and offer it.
+      const choice = await vscode.window.showInformationMessage('Open a repository folder to use Architect Code Conductor.', 'Open Folder');
+      if (choice === 'Open Folder') await vscode.commands.executeCommand('vscode.openFolder');
+      return;
+    }
     const picked = await vscode.window.showQuickPick(folders.map((folder) => ({ label: folder.name, description: folder.uri.fsPath })), { placeHolder: 'Select the repository for Architect Code Conductor', ignoreFocusOut: true });
     if (!picked) return;
     knowledgeCache.clear();

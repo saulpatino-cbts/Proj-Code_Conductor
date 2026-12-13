@@ -242,10 +242,17 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   existing notes ([#258](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/258)), which ADR 0023 leaves to its own reviewed slice. No automatic
   vault write is authorized by connection.
 - #137 (a cloud-synced Second Brain) was closed as not planned on 2026-12-10: the
-  owner confirmed it was never Code Conductor scope. #138 stays open for the sidebar's
-  run/next-action overview, workstation and policy status, and accessible narrow-sidebar
-  behavior; its Second Brain item is out of scope. The optional local knowledge
-  navigation (#141) is unaffected.
+  owner confirmed it was never Code Conductor scope, so #138's Second Brain item is out
+  of scope. The optional local knowledge navigation (#141) is unaffected.
+- [#138](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/138): an audit of
+  every acceptance criterion on 2026-12-13
+  ([evidence](validation/2026-12-13-issue-138-audit.md)) fixed one gap: in an empty
+  window, Runs showed a **Select a repository** row that hid its **Open Folder** welcome
+  and opened an empty picker. New tests sweep five sidebar states for product icons, theme
+  colours, spoken state, label length and the commands rows may run, and guard against a
+  webview or remote asset. #138 is closed; the live narrow-sidebar, theme, keyboard and
+  screen-reader checks moved to
+  [#265](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/265).
 - #14 remains the Marketplace/release-engineering path. Re-verified 2026-12-09:
   the v0.1.3 release's checksums and build-provenance attestation verify, and its
   release, attest and draft jobs passed. The Marketplace publish was denied because
