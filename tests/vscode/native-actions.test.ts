@@ -61,6 +61,15 @@ describe('native operations for next actions', () => {
     }
     renameSync(`${admin}.real`, admin);
     expect(worktreeOf(repoA, mine)).toBe(true);
+    // A registered worktree whose .git pointer file is a symlink is refused, even when the link names the true pointer.
+    const pointer = join(mine, '.git'); const moved = join(BASE, 'mine-pointer');
+    renameSync(pointer, moved);
+    if (createTestSymlink(moved, pointer, 'file')) {
+      expect(worktreeOf(repoA, mine)).toBe(false);
+      rmSync(pointer);
+    }
+    renameSync(moved, pointer);
+    expect(worktreeOf(repoA, mine)).toBe(true);
     // A registered worktree whose own commondir names another repository takes that repository's refs: refused.
     const commondir = join(admin, 'mine', 'commondir');
     const original = readFileSync(commondir, 'utf8');

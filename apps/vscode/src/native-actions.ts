@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { formatCommand, printable, type NextAction } from '@code-conductor/runtime/next-actions';
 
@@ -30,9 +30,17 @@ function within(root: string, path: string): boolean {
 
 /** The trimmed first line of a small regular file that is not a symlink. */
 function smallFileLine(path: string): string | undefined {
-  const stat = lstatSync(path, { throwIfNoEntry: false });
-  if (!stat || !stat.isFile() || stat.size > 4096) return undefined;
-  return readFileSync(path, 'utf8').split('\n')[0]!.trim() || undefined;
+  let descriptor: number;
+  try { descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)); } catch { return undefined; }
+  try {
+    // Read through the descriptor that was checked, so the file cannot be swapped between the check and the read.
+    const stat = fstatSync(descriptor);
+    const entry = lstatSync(path, { throwIfNoEntry: false });
+    if (!stat.isFile() || stat.size > 4096 || !entry || entry.isSymbolicLink() || entry.ino !== stat.ino || entry.dev !== stat.dev) return undefined;
+    const buffer = Buffer.alloc(stat.size);
+    const length = readSync(descriptor, buffer, 0, stat.size, 0);
+    return buffer.subarray(0, length).toString('utf8').split('\n')[0]!.trim() || undefined;
+  } finally { closeSync(descriptor); }
 }
 
 /** A linked worktree's administrative folder, from the `gitdir:` line of its `.git` file. */

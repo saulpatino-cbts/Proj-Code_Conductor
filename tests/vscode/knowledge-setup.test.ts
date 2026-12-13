@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, fchmodSync, fstatSync, ftruncateSync, futimesSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -239,9 +239,17 @@ describe('optional knowledge layer setup', () => {
       const result = await applyKnowledgeLayer(plan, async (executable, args, cwd) => {
         const outcome = await obsidian.run(executable, args, cwd);
         if (args[0] === 'version') {
-          const before = statSync(cli);
-          if (change === 'content') { writeFileSync(cli, '#!/bin/sh\nexit 9\n'); utimesSync(cli, before.atime, before.mtime); } else chmodSync(cli, 0o700);
-          expect(statSync(cli).size).toBe(before.size);
+          const descriptor = openSync(cli, 'r+');
+          try {
+            const before = fstatSync(descriptor);
+            if (change === 'content') {
+              const text = '#!/bin/sh\nexit 9\n';
+              writeSync(descriptor, text, 0);
+              ftruncateSync(descriptor, Buffer.byteLength(text));
+              futimesSync(descriptor, before.atime, before.mtime);
+            } else fchmodSync(descriptor, 0o700);
+            expect(fstatSync(descriptor).size).toBe(before.size);
+          } finally { closeSync(descriptor); }
         }
         return outcome;
       });
