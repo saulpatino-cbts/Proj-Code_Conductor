@@ -18,7 +18,7 @@ vi.mock('vscode', async () => {
   const listen = (key: string) => (fn: (event: any) => any) => { host.listeners.set(key, fn); return disposable(); };
   return {
     Uri: URI, env: { get remoteName() { return host.remoteName; }, openExternal: async () => false },
-    TreeItem: class { constructor(public label: string) {} }, ThemeIcon: class {}, ThemeColor: class {},
+    TreeItem: class { constructor(public label: string) {} }, ThemeIcon: class { constructor(public id: string, public color?: unknown) {} }, ThemeColor: class { constructor(public id: string) {} },
     MarkdownString: class { value = ''; appendText(text: string) { this.value += text; return this; } },
     EventEmitter: class { handlers = new Set<(value: any) => void>(); event = (handler: (value: any) => void) => { this.handlers.add(handler); return { dispose: () => this.handlers.delete(handler) }; }; fire(value: any) { host.changes.push(value); for (const handler of this.handlers) handler(value); } },
     TreeItemCollapsibleState: { Expanded: 2, Collapsed: 1, None: 0 }, StatusBarAlignment: { Left: 1 },
@@ -1409,6 +1409,95 @@ process.exit(2);
     expect(new Set(targets.map(([target]) => target)).size).toBe(targets.length);
     expect(launchers.slice(1).map((fn) => fn.mock.calls)).toEqual(launchers.slice(1).map(() => []));
     expect(host.tasks).toEqual([]);
+  });
+  // #138 audit: every state the sidebar can be in, rendered through the tree API VS Code uses.
+  const sidebarStates: Array<[string, (repository: string) => void]> = [
+    ['a populated repository: runs, a pull request link, packs and connected knowledge', (repository) => {
+      const manifestPath = join(temp, 'home/runs/CC-test/manifest.json');
+      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+      manifest.task.objective = 'Design the landing zone network for three regions with private endpoints and a shared hub '.repeat(3);
+      writeFileSync(manifestPath, JSON.stringify(manifest));
+      writeFileSync(join(repository, 'apm.yml'), `name: r\ntargets: [codex]\ndependencies:\n  apm: [${reference('github-expert-engineer-pack')}]\n`);
+      writeFileSync(join(repository, 'apm.lock.yaml'), 'lockfile_version: "1"\ndependencies: []\n');
+      writeFileSync(join(temp, 'home/runs/CC-test/events.jsonl'), JSON.stringify({ at: new Date().toISOString(), runId: 'CC-test', type: 'pull_request.created', assignmentId: 'A', message: 'https://github.com/owner/repo/pull/7', data: { repository: 'github.com/owner/repo', head: 'c'.repeat(40), base: 'main' } }) + '\n');
+      const vault = join(temp, 'vault'); mkdirSync(join(vault, 'project'), { recursive: true });
+      writeFileSync(join(vault, 'project', 'Note.md'), '---\n' + JSON.stringify({ code_conductor: { version: 1, id: 'note', kind: 'decision', repository, sources: [{ kind: 'file', path: 'apm.yml', sha256: 'a'.repeat(64) }], edges: [] } }) + '\n---\nProse.');
+    }],
+    ['Restricted Mode', () => { host.trusted = false; }],
+    ['a malformed .code-conductor/config.json', (repository) => { mkdirSync(join(repository, '.code-conductor')); writeFileSync(join(repository, '.code-conductor/config.json'), '{ not json'); }],
+    ['an empty window with no folder open', () => { host.folders = []; }],
+    ['a multi-root workspace with no repository selected', (repository) => { const other = join(temp, 'other'); mkdirSync(other); host.folders = [{ uri: { fsPath: repository }, name: 'repository' }, { uri: { fsPath: other }, name: 'other' }]; }],
+  ];
+  it.each(sidebarStates)('keeps every sidebar row theme-aware, spoken in words, short enough for a narrow sidebar and limited to its own commands: %s (#138 audit)', async (_name, arrange) => {
+    const { state } = await setup(true, arrange, (repository, root) => ({
+      [`codeConductor.knowledge.${encodeURIComponent(repository)}`]: { vault: join(root, 'vault'), folder: 'project', repository },
+    }));
+    apmFound(state);
+    const vscode = await import('vscode');
+    const contributed = new Set((JSON.parse(readFileSync(join(process.cwd(), 'apps/vscode/package.json'), 'utf8')).contributes.commands as Array<{ command: string }>).map((item) => item.command));
+    // VS Code's own commands that rows may run; nothing else outside Code Conductor.
+    const builtIn = new Set(['workbench.trust.manage', 'vscode.open', 'vscode.openFolder', 'workbench.action.addRootFolder']);
+    const items: any[] = [];
+    const viewIds = (JSON.parse(readFileSync(join(process.cwd(), 'apps/vscode/package.json'), 'utf8')).contributes.views.codeConductor as Array<{ id: string }>).map((view) => view.id);
+    expect(viewIds.length).toBe(4);
+    for (const id of viewIds) {
+      const tree = host.trees.get(id);
+      const visit = (element: any, depth: number): void => { for (const child of tree.getChildren(element)) { items.push(tree.getTreeItem(child)); if (depth < 8) visit(child, depth + 1); } };
+      visit(undefined, 0);
+    }
+    // An empty window shows only the welcome content; every other state shows rows.
+    if (host.folders.length) expect(items.length).toBeGreaterThan(3); else expect(items).toEqual([]);
+    const problems: string[] = [];
+    for (const item of items) {
+      if (typeof item.label !== 'string') { problems.push(`${String(item.label)}: label is not text`); continue; }
+      const label = item.label;
+      if (!label.trim() || /[\r\n]/.test(label)) problems.push(`${label}: empty or multi-line label`);
+      // The label is what survives a narrow sidebar; detail belongs in the description or tooltip.
+      // A run's objective is the one label from user text: it is cut with an ellipsis (72 characters) and kept whole in the tooltip.
+      const runTitleLabel = label.endsWith('…') && label.length <= 'Latest run: '.length + 72 && item.tooltip !== undefined;
+      if (label.length > 48 && !runTitleLabel) problems.push(`${label}: label longer than 48 characters`);
+      if (typeof item.tooltip === 'object' && item.tooltip.isTrusted !== false) problems.push(`${label}: Markdown tooltip is not marked untrusted`);
+      if (!(item.iconPath instanceof vscode.ThemeIcon) || !/^[a-z][a-z0-9-]*(~spin)?$/.test(item.iconPath.id)) problems.push(`${label}: icon is not a product icon (codicon)`);
+      if (item.iconPath?.color !== undefined && !(item.iconPath.color instanceof vscode.ThemeColor && /^[A-Za-z][\w.]*$/.test(item.iconPath.color.id))) problems.push(`${label}: colour is not a theme colour`);
+      const spoken = item.description ? `${label}, ${item.description}` : label;
+      if (item.accessibilityInformation?.label !== spoken) problems.push(`${label}: screen readers do not hear the label and state`);
+      const command = item.command?.command;
+      if (command !== undefined && !(command.startsWith('codeConductor.') ? contributed.has(command) : builtIn.has(command))) problems.push(`${label}: runs ${command}`);
+      if ((item.command?.arguments ?? []).some((argument: unknown) => typeof argument === 'function')) problems.push(`${label}: passes a function as an argument`);
+    }
+    expect(problems).toEqual([]);
+  });
+  it('shows the welcome in every view of an empty window, and Select Repository offers Open Folder (#138 audit)', async () => {
+    await setup(false, () => { host.folders = []; });
+    for (const id of ['codeConductor.overview', 'codeConductor.runs', 'codeConductor.workstation', 'codeConductor.policy']) expect(host.trees.get(id).getChildren(), id).toEqual([]);
+    const vscode = await import('vscode');
+    const run = vi.spyOn(vscode.commands, 'executeCommand');
+    vi.mocked(vscode.window.showInformationMessage).mockResolvedValueOnce('Open Folder' as any);
+    await host.commands.get('codeConductor.selectWorkspace')!();
+    expect(vi.mocked(vscode.window.showInformationMessage)).toHaveBeenCalledWith('Open a repository folder to use Architect Code Conductor.', 'Open Folder');
+    expect(run).toHaveBeenCalledWith('vscode.openFolder');
+    expect(host.pickOptions).toEqual([]);
+  });
+  it('has no webview, remote asset or dashboard framework in the sidebar (#138 audit)', () => {
+    const extension = join(process.cwd(), 'apps/vscode');
+    const manifest = JSON.parse(readFileSync(join(extension, 'package.json'), 'utf8'));
+    const views = Object.values(manifest.contributes.views as Record<string, Array<{ type?: string }>>).flat();
+    // Native tree views take the theme, keyboard and screen-reader behaviour from VS Code.
+    expect(views.filter((view) => view.type !== undefined && view.type !== 'tree')).toEqual([]);
+    expect(manifest.contributes.customEditors ?? []).toEqual([]);
+    const files = (directory: string): string[] => readdirSync(directory, { withFileTypes: true }).flatMap((entry) => entry.isDirectory() ? files(join(directory, entry.name)) : [join(directory, entry.name)]);
+    const sources = files(join(extension, 'src')).filter((path) => /\.(ts|tsx|js|mjs|cjs)$/.test(path)).map((path) => readFileSync(path, 'utf8')).join('\n');
+    expect(sources.length).toBeGreaterThan(1000);
+    expect(sources).not.toMatch(/createWebviewPanel|registerWebviewViewProvider|registerWebviewPanelSerializer|registerCustomEditorProvider|asWebviewUri/);
+    // Runtime dependencies are the product's own packages and a YAML parser; no UI or dashboard framework.
+    expect(Object.keys(manifest.dependencies ?? {}).filter((name) => !name.startsWith('@code-conductor/') && name !== 'yaml')).toEqual([]);
+    for (const path of files(join(extension, 'media'))) {
+      // Only an SVG and a PNG ship as media; nothing that could load or run something else.
+      expect(path, path).toMatch(/\.(svg|png)$/);
+      if (!path.endsWith('.svg')) continue;
+      const svg = readFileSync(path, 'utf8').replace(/xmlns(:\w+)?="[^"]*"/g, '');
+      expect(svg, path).not.toMatch(/https?:|\/\/|<script|<foreignObject|href=|url\(|@import|\son[a-z]+=/i);
+    }
   });
   it('records a planned run when planning a task, so the plan appears in Runs (#139)', async () => {
     await setup(false);

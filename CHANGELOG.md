@@ -4,6 +4,10 @@ All notable Code Conductor changes are recorded here. The project follows a pre-
 
 ## Unreleased
 
+- Audit #138 ([evidence](docs/validation/2026-12-13-issue-138-audit.md)):
+  - In an empty window, Runs now shows its welcome and **Open Folder**, like the other views. Before, it showed a **Select a repository** row that opened an empty picker. **Select Repository** with no folder open now says to open a repository folder and offers **Open Folder**.
+  - New tests check every sidebar row in five states (populated, Restricted Mode, malformed configuration, empty window, multi-root with nothing selected): a product icon and theme colour, the state spoken in words, an untrusted Markdown tooltip, a short label (run objectives are cut at 72 characters, whole in the tooltip), and only Code Conductor or listed VS Code commands. Another test guards against a webview, custom editor, remote asset or UI framework.
+  - #138 is closed; the live narrow-sidebar, theme, keyboard and screen-reader checks are tracked in #265.
 - Re-audit #139 after #140, #141 and #142 ([evidence](docs/validation/2026-12-12-windows-vsix-clickthrough.md#re-audit-after-140-141-and-142-2026-12-13)). No product defect was found; tests only:
   - Every row and every Command Palette command gives a visible result with knowledge connected, a pull request link and packs.
   - A warm start, with all views rendered, starts no process, task or vault scan. A first run starts only PATH probes (`which` or `where`), one per command, without a shell and with a time limit.
