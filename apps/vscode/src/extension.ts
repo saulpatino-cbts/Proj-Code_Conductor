@@ -2,8 +2,8 @@ import { evidenceText, isCaptureId } from './evidence.js';
 import { interviewStorageKey, runInterview } from './interview.js';
 import { orchestratorStatusText } from './orchestrator-status.js';
 import { assignmentProgress, displayedDecision, nextProgressExpiry, progressEvents, type ProgressEvent } from './run-monitor.js';
-import { KnowledgeIndexCache, indexVault, obsidianOpenUri, relatedKnowledgeNotes, resolveKnowledgeNote, resolveKnowledgeRelation, searchKnowledgeText, validateConnection, type KnowledgeRelation, type VaultConnection } from './knowledge.js';
-import { relative, resolve } from 'node:path';
+import { KnowledgeIndexCache, declarablePath, indexVault, knowledgeSourceKey, knowledgeSources, notesForSource, obsidianOpenUri, openedTextMatches, relatedKnowledgeNotes, resolveKnowledgeNote, resolveKnowledgeRelation, resolveKnowledgeSource, searchKnowledgeText, validateConnection, type KnowledgeNote, type KnowledgeRelation, type KnowledgeSource, type VaultConnection } from './knowledge.js';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { compareFiles, driftBudget, driftCount, lastVerifiedInstall, packInventory, packInventoryText, projectionDrift, type VerifiedInstall } from './pack-inventory.js';
 import { sameRepository } from './run-scope.js';
 import { stringify } from 'yaml';
@@ -983,6 +983,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           children: [
             { label: connection ? 'Browse related knowledge' : 'Connect / browse knowledge', description: connection ? 'on demand · repository scoped' : 'select an existing local vault folder', icon: 'book', command: { command: 'codeConductor.knowledge', title: 'Browse related knowledge' } },
             ...(connection ? [] : [{ label: 'Set up an empty vault', description: 'preview, then create notes through the Obsidian CLI', icon: 'new-folder', tooltip: 'Choose an empty folder you have opened as a vault in Obsidian. Code Conductor shows the exact notes first; nothing is written until you approve, and nothing is overwritten.', command: { command: 'codeConductor.setupKnowledgeVault', title: 'Set Up Knowledge Vault' } }]),
+            ...(connection ? [{ label: 'Find knowledge by source', description: 'ADR, file, issue, pull request or run', icon: 'references', tooltip: 'List the sources the indexed notes declare, then the notes that declare the one you choose. Nothing is written or uploaded.', command: { command: 'codeConductor.knowledgeBySource', title: 'Find Knowledge by Source' } }] : []),
             ...(connection ? [{ label: 'Search note text', description: 'on demand · read-only · not retained', icon: 'search', tooltip: 'Search the text of the notes indexed for this repository. Notes are re-read and must be unchanged since indexing; nothing is written, uploaded or kept.', command: { command: 'codeConductor.searchKnowledge', title: 'Search Knowledge Note Text' } }] : []),
             ...(connection ? [{ label: 'Disconnect knowledge vault', description: 'forget connection only · keep notes', icon: 'debug-disconnect', command: { command: 'codeConductor.disconnectKnowledge', title: 'Disconnect Knowledge Vault' } }] : []),
           ],
@@ -1238,28 +1239,74 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         match,
       })), { placeHolder: `${result.matches.length} notes${result.limited ? ' (limited)' : ''}.${skipped} Search is navigation; it grants no execution authority.`, matchOnDetail: true });
       if (!picked || !unchanged()) return;
-      const document = await vscode.workspace.openTextDocument(vscode.Uri.file(resolveKnowledgeNote(connection, picked.match.note, knowledgeCache)));
-      if (!unchanged()) return;
-      await vscode.window.showTextDocument(document, { preview: true });
+      await showVerified(resolveKnowledgeNote(connection, picked.match.note, knowledgeCache), picked.match.note.sha256, unchanged);
     } catch { await vscode.window.showWarningMessage('Knowledge search is unavailable or a note changed. Refresh knowledge and search again. No note was changed or uploaded.'); }
   }));
-  context.subscriptions.push(vscode.commands.registerCommand('codeConductor.knowledge', async (runId: unknown) => {
+  /** What a source's state means, in plain words; a state is never semantic verification. */
+  const sourceStateText = (source: Pick<KnowledgeSource, 'kind' | 'state'>): string => source.state === 'locally_matched' ? 'the local file matches the SHA-256 the note recorded'
+    : source.state === 'stale' ? 'the file changed since the note recorded it'
+      : source.state === 'broken' ? 'missing, blocked or unreadable'
+        : source.kind === 'run' ? 'a run reference; it is not readiness evidence'
+          : source.kind === 'file' ? 'not checked here; the scan read budget was reached' : 'not verified here; GitHub owns its state';
+  const sourceLabel = (source: Pick<KnowledgeSource, 'kind' | 'path' | 'id'>): string => printable(source.kind === 'file' ? source.path ?? '' : source.id ?? '', 120, false);
+  /** Open a checked note or source in the editor, and show it only when the editor holds the bytes that were checked. */
+  const showVerified = async (path: string, sha256: string, unchanged: () => boolean): Promise<void> => {
+    if (!unchanged()) return;
+    const document = await vscode.workspace.openTextDocument(vscode.Uri.file(path));
+    if (!unchanged()) return;
+    if (document.isDirty) {
+      // The person's own unsaved edits are already open in this tab; reveal it and say what they are looking at.
+      await vscode.window.showTextDocument(document, { preview: true });
+      await vscode.window.showInformationMessage('This file has unsaved edits in the editor, so what is shown is not the checked version on disk. No note was changed or uploaded.');
+      return;
+    }
+    if (!openedTextMatches(path, sha256, document.getText())) {
+      await vscode.window.showWarningMessage('The file changed while it was being opened, so it was not shown. Refresh knowledge and choose it again. No note was changed or uploaded.');
+      return;
+    }
+    await vscode.window.showTextDocument(document, { preview: true });
+  };
+  /** Open one declared source of a note through a fixed native destination, after a fresh click-time check. */
+  const openKnowledgeSource = async (r: string, connection: VaultConnection, note: KnowledgeNote, unchanged: () => boolean): Promise<void> => {
+    const picked = await vscode.window.showQuickPick(note.sources.map((source, index) => ({
+      label: sourceLabel(source), description: `${source.kind} · ${source.state}`, detail: sourceStateText(source), index,
+    })), { placeHolder: 'Open a declared source with a fixed native action. Source status is not semantic verification.' });
+    if (!picked || !unchanged()) return;
+    const target = resolveKnowledgeSource(connection, note, picked.index, knowledgeCache);
+    if (!unchanged()) return;
+    if (target.type === 'file') {
+      await showVerified(target.path, target.sha256, unchanged);
+    } else if (target.type === 'github') {
+      await vscode.env.openExternal(vscode.Uri.parse(target.url));
+    } else if (validRunId(target.id) && sameRepository(storedManifest(target.id)?.task.repository, r)) {
+      await openRunSummary(target.id);
+    } else {
+      await vscode.window.showInformationMessage('No run with that identifier is recorded for this repository. The note\'s reference is unverified.');
+    }
+  };
+  context.subscriptions.push(vscode.commands.registerCommand('codeConductor.knowledge', async (runId: unknown, sourceKey?: unknown) => {
     if (await knowledgeOff()) return;
+    // Refuse an unsupported host before offering repository selection, and again after it.
+    if (!knowledgeAvailable()) { await vscode.window.showWarningMessage('Knowledge indexing requires a trusted local Linux workspace; remote/Windows/macOS indexing remains unsupported.'); return; }
     const r = await requireRoot(); if (!r || !knowledgeEnabled()) return;
     if (!knowledgeAvailable()) { await vscode.window.showWarningMessage('Knowledge indexing requires a trusted local Linux workspace; remote/Windows/macOS indexing remains unsupported.'); return; }
     const connection = connectionFor(r);
     if (!connection) { await vscode.commands.executeCommand('codeConductor.connectKnowledge'); return; }
     if (!sameRepository(connection.repository, r)) return;
     if (runId !== undefined && (!validRunId(runId) || !sameRepository(storedManifest(runId)?.task.repository, r))) return;
+    if (sourceKey !== undefined && (typeof sourceKey !== 'string' || sourceKey.length > 600 || /[\u0000-\u001f\u007f]/.test(sourceKey))) return;
     try {
       const index = indexVault(connection, knowledgeCache);
-      const notes = runId === undefined ? index.notes : index.notes.filter((note) => note.sources.some((source) => source.kind === 'run' && source.id === runId));
+      const notes = typeof sourceKey === 'string' ? notesForSource(index, sourceKey)
+        : runId === undefined ? index.notes : index.notes.filter((note) => note.sources.some((source) => source.kind === 'run' && source.id === runId));
       if (!notes.length) { await vscode.window.showInformationMessage(`No matching knowledge notes. ${index.limited ? 'Scan limit reached; narrow the folder.' : 'Only valid metadata for the selected repository is indexed.'} ${index.diagnostics.length} excluded/unavailable items.`); return; }
       const selected = await vscode.window.showQuickPick(notes.map((note) => ({ label: printable(note.title, 100, false), description: `${note.kind} · ${note.sources.map((source) => source.state).join(', ') || 'no verified source'}`, detail: `${note.id}: ${note.edges.map((edge) => `${edge.kind} ${edge.target} (source ${edge.state})`).join('; ') || 'No declared edges'}`, note })), { placeHolder: `Local knowledge: ${notes.length} notes; ${index.diagnostics.length} excluded/unavailable items${index.limited ? ' · scan limited' : ''}`, matchOnDetail: true });
       if (!selected || !knowledgeEnabled()) return;
       const relations = relatedKnowledgeNotes(index, selected.note);
-      const action = await vscode.window.showQuickPick(['Open in editor', 'Open in Obsidian', ...(relations.length ? ['Browse related notes'] : [])], { placeHolder: 'Knowledge is navigation; it grants no execution authority.' });
-      if (!action || !knowledgeEnabled() || r !== root() || !knowledgeAvailable() || JSON.stringify(connectionFor(r)) !== JSON.stringify(connection)) return;
+      const action = await vscode.window.showQuickPick(['Open in editor', 'Open in Obsidian', ...(relations.length ? ['Browse related notes'] : []), ...(selected.note.sources.length ? ['Open a source'] : [])], { placeHolder: 'Knowledge is navigation; it grants no execution authority.' });
+      const unchanged = (): boolean => knowledgeEnabled() && r === root() && knowledgeAvailable() && JSON.stringify(connectionFor(r)) === JSON.stringify(connection);
+      if (!action || !unchanged()) return;
+      if (action === 'Open a source') { await openKnowledgeSource(r, connection, selected.note, unchanged); return; }
       let selectedRelation: KnowledgeRelation | undefined;
       let destination: string | undefined = action;
       if (action === 'Browse related notes') {
@@ -1281,10 +1328,49 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         try { if (await vscode.env.openExternal(vscode.Uri.parse(obsidianOpenUri(path)))) return; }
         catch { /* Unsupported URI characters or absent client fall back to the editor. */ }
       }
-      const document = await vscode.workspace.openTextDocument(vscode.Uri.file(path));
-      if (!knowledgeEnabled()) return;
-      await vscode.window.showTextDocument(document, { preview: true });
+      const expected = selectedRelation ? (selectedRelation.direction === 'outgoing' ? selectedRelation.target : selectedRelation.source).sha256 : selected.note.sha256;
+      await showVerified(path, expected, unchanged);
     } catch { await vscode.window.showWarningMessage('The selected knowledge note or relationship is unavailable or changed. Refresh knowledge and choose it again. No note was changed or uploaded.'); }
+  }));
+  /** Shared entry checks for the source-to-note commands; returns the scope when knowledge may be indexed here. */
+  const knowledgeScope = async (): Promise<{ r: string; connection: VaultConnection } | undefined> => {
+    if (await knowledgeOff()) return undefined;
+    const unsupported = async (): Promise<undefined> => { await vscode.window.showWarningMessage('Knowledge indexing requires a trusted local Linux workspace; remote/Windows/macOS indexing remains unsupported.'); return undefined; };
+    // Refuse an unsupported host before offering repository selection, and again after it.
+    if (!knowledgeAvailable()) return unsupported();
+    const r = await requireRoot(); if (!r || !knowledgeEnabled()) return undefined;
+    if (!knowledgeAvailable()) { await vscode.window.showWarningMessage('Knowledge indexing requires a trusted local Linux workspace; remote/Windows/macOS indexing remains unsupported.'); return undefined; }
+    const connection = connectionFor(r);
+    if (!connection) { await vscode.commands.executeCommand('codeConductor.connectKnowledge'); return undefined; }
+    return sameRepository(connection.repository, r) ? { r, connection } : undefined;
+  };
+  context.subscriptions.push(vscode.commands.registerCommand('codeConductor.knowledgeBySource', async () => {
+    const scope = await knowledgeScope(); if (!scope) return;
+    const { r, connection } = scope;
+    try {
+      const sources = knowledgeSources(indexVault(connection, knowledgeCache));
+      if (!sources.length) { await vscode.window.showInformationMessage('No indexed note declares a source.'); return; }
+      const picked = await vscode.window.showQuickPick(sources.map((entry) => ({
+        label: sourceLabel(entry.source), description: `${entry.source.kind} · ${entry.states.join(', ')} · ${entry.notes.length} note(s)`, detail: entry.states.map((state) => sourceStateText({ kind: entry.source.kind, state })).join('; '), entry,
+      })), { placeHolder: 'Choose a source to list the notes that declare it. Notes are navigation; they grant no execution authority.', matchOnDescription: true });
+      if (!picked || !knowledgeEnabled() || r !== root() || JSON.stringify(connectionFor(r)) !== JSON.stringify(connection)) return;
+      await vscode.commands.executeCommand('codeConductor.knowledge', undefined, picked.entry.key);
+    } catch { await vscode.window.showWarningMessage('Knowledge is unavailable or changed. Refresh knowledge and try again. No note was changed or uploaded.'); }
+  }));
+  context.subscriptions.push(vscode.commands.registerCommand('codeConductor.knowledgeForActiveFile', async () => {
+    const scope = await knowledgeScope(); if (!scope) return;
+    const { r } = scope;
+    const uri = vscode.window.activeTextEditor?.document.uri;
+    let path: string | undefined;
+    try {
+      if (uri?.scheme === 'file') {
+        const offset = relative(realpathSync.native(r), realpathSync.native(uri.fsPath));
+        if (offset && offset !== '..' && !offset.startsWith(`..${sep}`) && !isAbsolute(offset)) path = offset.split(sep).join('/');
+      }
+    } catch { path = undefined; }
+    if (!path) { await vscode.window.showInformationMessage('Open a file from the selected repository first; knowledge is found by the repository file a note declares.'); return; }
+    if (!declarablePath(path)) { await vscode.window.showInformationMessage('This file path is too long or contains control characters, so notes cannot declare it. No note was changed or uploaded.'); return; }
+    await vscode.commands.executeCommand('codeConductor.knowledge', undefined, knowledgeSourceKey({ kind: 'file', path }));
   }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.inspectPacks', async () => {
     const r = await requireRoot(); if (!r) return;

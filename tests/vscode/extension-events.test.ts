@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -10,7 +10,7 @@ const host = vi.hoisted(() => ({
   knowledgeSetting: true as boolean | undefined, knowledgeWorkspaceSetting: undefined as boolean | undefined,
   // VS Code's effective value, when it differs from what inspect() reports (for example in a non-default profile).
   knowledgeEffective: undefined as boolean | undefined,
-  watchers: [] as any[], pickOptions: [] as any[], trusted: true, remoteName: undefined as string | undefined, cloneTaskExecutions: false, dialogs: [] as any[], picks: [] as any[], opened: [] as any[], tasks: [] as any[], folders: [] as any[], commands: new Map<string, (...args: any[]) => any>(), trees: new Map<string, any>(), providers: new Map<string, any>(), documents: new Map<string, any>(), listeners: new Map<string, (event: any) => any>(), changes: [] as any[], prompts: 0, statusItems: [] as any[], inputs: [] as any[], inputOptions: [] as any[], previews: [] as string[],
+  watchers: [] as any[], pickOptions: [] as any[], trusted: true, remoteName: undefined as string | undefined, cloneTaskExecutions: false, dialogs: [] as any[], picks: [] as any[], opened: [] as any[], tasks: [] as any[], folders: [] as any[], commands: new Map<string, (...args: any[]) => any>(), trees: new Map<string, any>(), providers: new Map<string, any>(), documents: new Map<string, any>(), listeners: new Map<string, (event: any) => any>(), changes: [] as any[], prompts: 0, statusItems: [] as any[], inputs: [] as any[], inputOptions: [] as any[], previews: [] as string[], activeEditor: undefined as any,
 }));
 vi.mock('vscode', async () => {
   const { URI } = await import('vscode-uri');
@@ -31,6 +31,12 @@ vi.mock('vscode', async () => {
       openTextDocument: async (uri: any) => {
         if (uri && typeof uri.content === 'string') { host.previews.push(uri.content); return { uri, text: uri.content, getText() { return uri.content; } }; }
         host.opened.push(uri); const key = uri.toString();
+        if (uri.scheme === 'file') {
+          // A file document holds the bytes on disk at the moment it is opened, as VS Code reads them.
+          const { readFileSync } = await import('node:fs');
+          let text = ''; try { text = readFileSync(uri.fsPath, 'utf8'); } catch { text = ''; }
+          return { uri, text, getText() { return text; } };
+        }
         if (!host.documents.has(key)) host.documents.set(key, { uri, text: host.providers.get(uri.scheme)?.provideTextDocumentContent(uri) ?? '', getText() { return this.text; } });
         return host.documents.get(key);
       },
@@ -47,6 +53,7 @@ vi.mock('vscode', async () => {
       showOpenDialog: async () => { host.prompts += 1; return host.dialogs.shift(); },
       showInputBox: async (options?: any) => { host.prompts += 1; host.inputOptions.push(options); return host.inputs.shift(); },
       showQuickPick: async (items: any[], options?: any) => { host.pickOptions.push(options); const value = host.picks.shift(); return typeof value === 'function' ? value(items) : value === 'first' ? items[0] : value; },
+      get activeTextEditor() { return host.activeEditor; },
       showTextDocument: async () => {},
       showErrorMessage: vi.fn(), showWarningMessage: vi.fn(), showInformationMessage: vi.fn(),
     },
@@ -81,7 +88,7 @@ afterEach(() => {
   for (const item of subscriptions) item.dispose(); subscriptions = [];
   if (temp) rmSync(temp, { recursive: true, force: true });
   host.folders = []; host.commands.clear(); host.trees.clear(); host.providers.clear(); host.documents.clear(); host.listeners.clear(); host.changes = [];
-  host.knowledgeSetting = true; host.knowledgeWorkspaceSetting = undefined; host.knowledgeEffective = undefined; host.trusted = true; host.remoteName = undefined; host.dialogs = []; host.picks = []; host.prompts = 0; host.opened = []; host.tasks = []; host.previews = [];
+  host.knowledgeSetting = true; host.knowledgeWorkspaceSetting = undefined; host.knowledgeEffective = undefined; host.trusted = true; host.remoteName = undefined; host.dialogs = []; host.picks = []; host.prompts = 0; host.opened = []; host.tasks = []; host.previews = []; host.activeEditor = undefined;
   host.cloneTaskExecutions = false; host.watchers = []; host.pickOptions = []; host.statusItems = []; host.inputs = []; host.inputOptions = [];
   vi.restoreAllMocks();
   vi.unstubAllEnvs(); vi.useRealTimers();
@@ -406,8 +413,9 @@ describe('extension task, evidence and knowledge events', () => {
     expect(scan).not.toHaveBeenCalled();
     expect([...state.keys()].some((key) => key.startsWith('codeConductor.knowledge.'))).toBe(true);
     const knowledgeNode = host.trees.get('codeConductor.workstation').getChildren().map((item: any) => item.node).find((node: any) => node.label === 'Knowledge');
-    expect(knowledgeNode.children.map((node: any) => node.label)).toEqual(['Browse related knowledge', 'Search note text', 'Disconnect knowledge vault']);
-    expect(knowledgeNode.children[2].command.command).toBe('codeConductor.disconnectKnowledge');
+    expect(knowledgeNode.children.map((node: any) => node.label)).toEqual(['Browse related knowledge', 'Find knowledge by source', 'Search note text', 'Disconnect knowledge vault']);
+    expect(knowledgeNode.children[1].command.command).toBe('codeConductor.knowledgeBySource');
+    expect(knowledgeNode.children[3].command.command).toBe('codeConductor.disconnectKnowledge');
     host.picks = ['first', 'Open in Obsidian'];
     await host.commands.get('codeConductor.knowledge')!();
     expect(host.opened[0].fsPath).toBe(notePath);
@@ -632,7 +640,7 @@ describe('extension task, evidence and knowledge events', () => {
     const saved = { vault: temp, folder: 'notes', repository: host.folders[0].uri.fsPath };
     setupState.state.set(`codeConductor.knowledge.${encodeURIComponent(saved.repository)}`, saved);
     const info = vi.mocked(vscode.window.showInformationMessage);
-    for (const command of ['codeConductor.knowledge', 'codeConductor.connectKnowledge', 'codeConductor.searchKnowledge', 'codeConductor.disconnectKnowledge', 'codeConductor.setupKnowledgeVault']) {
+    for (const command of ['codeConductor.knowledge', 'codeConductor.connectKnowledge', 'codeConductor.searchKnowledge', 'codeConductor.knowledgeBySource', 'codeConductor.knowledgeForActiveFile', 'codeConductor.disconnectKnowledge', 'codeConductor.setupKnowledgeVault']) {
       const before = info.mock.calls.length;
       await host.commands.get(command)!();
       // Each command says the layer is off, by itself, and does nothing else.
@@ -717,6 +725,25 @@ process.exit(2);
     await host.commands.get('codeConductor.knowledge')!();
     host.trusted = true; host.remoteName = 'ssh-remote';
     await host.commands.get('codeConductor.knowledge')!();
+    expect(scan).not.toHaveBeenCalled();
+  });
+  it('does not scan or ask for a repository from the source commands in Restricted Mode or on remote hosts (#141)', async () => {
+    const scan = vi.spyOn(knowledge, 'indexVault');
+    await setup(false);
+    const vscode = await import('vscode');
+    const warn = vi.mocked(vscode.window.showWarningMessage);
+    for (const [trusted, remote] of [[false, undefined], [true, 'ssh-remote']] as const) {
+      host.trusted = trusted; host.remoteName = remote; host.folders = [];
+      const before = warn.mock.calls.length; const prompts = host.prompts; const picks = host.pickOptions.length;
+      await host.commands.get('codeConductor.knowledgeBySource')!();
+      await host.commands.get('codeConductor.knowledgeForActiveFile')!();
+      await host.commands.get('codeConductor.knowledge')!();
+      expect(warn.mock.calls.length).toBe(before + 3);
+      expect(host.prompts).toBe(prompts); expect(host.pickOptions.length).toBe(picks);
+    }
+    // None of them asked for, or about, a repository first.
+    const info = vi.mocked(vscode.window.showInformationMessage);
+    expect(info.mock.calls.filter((call) => /Select which repository|Open a repository folder/.test(String(call[0])))).toHaveLength(0);
     expect(scan).not.toHaveBeenCalled();
   });
   it('opens recorded plan details through the existing repository-scoped read-only summary', async () => {
@@ -1012,6 +1039,119 @@ process.exit(2);
     await host.commands.get('codeConductor.searchKnowledge')!();
     expect(input).not.toHaveBeenCalled();
     expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(expect.stringContaining('trusted local Linux workspace'));
+  });
+  it.skipIf(process.platform !== 'linux')('resolves an ADR, a GitHub issue and run evidence to their notes and back (#141)', async () => {
+    // This file stubs spawnSync; the GitHub origin check needs the real one, for git only.
+    const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+    vi.mocked(spawnSync).mockImplementation(((command: string, ...rest: any[]) => /(^|\/)git$/.test(command) ? (actual.spawnSync as any)(command, ...rest) : { status: 1 }) as any);
+    try {
+    const { run, runPath, state } = await setup(false);
+    const repository = run.task.repository;
+    const git = (...args: string[]) => execFileSync('git', ['-C', repository, ...args], { stdio: 'pipe' });
+    git('init', '-q'); git('remote', 'add', 'origin', 'https://github.com/Owner/repository.git');
+    mkdirSync(join(repository, 'docs/adr'), { recursive: true });
+    const adrPath = join(repository, 'docs/adr/0001-choice.md'); const adrText = '# ADR 0001\nWe chose the local path.\n';
+    writeFileSync(adrPath, adrText);
+    const sha256 = createHash('sha256').update(adrText).digest('hex');
+    const vault = join(temp, 'vault'); mkdirSync(join(vault, 'project'), { recursive: true });
+    const note = (name: string, id: string, kind: string, sources: unknown[]) => { const path = join(vault, 'project', `${name}.md`); writeFileSync(path, '---\n' + JSON.stringify({ code_conductor: { version: 1, id, kind, repository, sources, edges: [] } }) + `\n---\nHuman-owned ${name} prose.`); return path; };
+    const decision = note('Decision context', 'decision-context', 'decision', [{ kind: 'file', path: 'docs/adr/0001-choice.md', sha256 }]);
+    const issue = note('Issue seven', 'issue-seven', 'issue', [{ kind: 'issue', id: 'owner/repository#7' }]);
+    const evidence = note('Run evidence', 'run-evidence', 'evidence', [{ kind: 'run', id: run.runId }]);
+    state.set(`codeConductor.knowledge.${encodeURIComponent(repository)}`, { vault, folder: 'project', repository });
+    await host.commands.get('codeConductor.refreshRuns')!();
+    const vscode = await import('vscode');
+    const external = vi.spyOn(vscode.env, 'openExternal');
+    const shown = vi.spyOn(vscode.window, 'showTextDocument');
+    const only = (title: string) => (items: any[]) => { expect(items.map((item) => item.label)).toEqual([title]); return items[0]; };
+    // Note to source: each note opens its declared source through a fixed destination.
+    host.picks = [only('Decision context'), 'Open a source', (items: any[]) => { expect(items[0]).toMatchObject({ label: 'docs/adr/0001-choice.md', description: 'file · locally_matched' }); return items[0]; }];
+    await host.commands.get('codeConductor.knowledge')!(undefined, 'file:docs/adr/0001-choice.md');
+    expect(host.opened.at(-1)?.fsPath).toBe(realpathSync(adrPath));
+    // The editor is shown the checked document, not only asked to open it.
+    expect((shown.mock.calls.at(-1)?.[0] as any)?.uri?.fsPath).toBe(realpathSync(adrPath));
+    expect((shown.mock.calls.at(-1)?.[0] as any)?.getText()).toBe(adrText);
+    host.picks = [only('Issue seven'), 'Open a source', (items: any[]) => { expect(items[0].description).toBe('issue · unverified'); expect(items[0].detail).toContain('GitHub owns its state'); return items[0]; }];
+    await host.commands.get('codeConductor.knowledge')!(undefined, 'issue:owner/repository#7');
+    expect(String(external.mock.calls.at(-1)?.[0])).toBe('https://github.com/owner/repository/issues/7');
+    host.picks = [only('Run evidence'), 'Open a source', 'first'];
+    await host.commands.get('codeConductor.knowledge')!(undefined, `run:${run.runId}`);
+    expect(String(host.opened.at(-1))).toContain(`${run.runId}.md`);
+    // Source to note: the active ADR file, a chosen issue, and the run's own row find the right note.
+    host.activeEditor = { document: { uri: { scheme: 'file', fsPath: adrPath } } };
+    host.picks = [only('Decision context'), 'Open in editor'];
+    await host.commands.get('codeConductor.knowledgeForActiveFile')!();
+    expect(host.opened.at(-1)?.fsPath).toBe(decision);
+    host.picks = [(items: any[]) => { expect(items.map((item) => item.label)).toEqual(['docs/adr/0001-choice.md', 'owner/repository#7', run.runId]); return items[1]; }, only('Issue seven'), 'Open in editor'];
+    await host.commands.get('codeConductor.knowledgeBySource')!();
+    expect(host.opened.at(-1)?.fsPath).toBe(issue);
+    const runRow = rows().find((node: any) => node.contextValue === 'run').children.find((node: any) => node.label === 'Related knowledge');
+    host.picks = [only('Run evidence'), 'Open in editor'];
+    await host.commands.get(runRow.command.command)!(...runRow.command.arguments);
+    expect(host.opened.at(-1)?.fsPath).toBe(evidence);
+    // A changed ADR is shown stale, never matched; a file outside the repository finds nothing; a note edited after it was listed is refused.
+    writeFileSync(adrPath, `${adrText}Amended.\n`);
+    host.picks = [only('Decision context'), 'Open a source', (items: any[]) => { expect(items[0].description).toBe('file · stale'); expect(items[0].detail).toContain('changed since'); return items[0]; }];
+    await host.commands.get('codeConductor.knowledge')!(undefined, 'file:docs/adr/0001-choice.md');
+    expect(host.opened.at(-1)?.fsPath).toBe(realpathSync(adrPath));
+    host.activeEditor = { document: { uri: { scheme: 'file', fsPath: join(temp, 'outside.md') } } };
+    writeFileSync(join(temp, 'outside.md'), 'x');
+    const info = vi.mocked(vscode.window.showInformationMessage); const before = info.mock.calls.length;
+    await host.commands.get('codeConductor.knowledgeForActiveFile')!();
+    expect(String(info.mock.calls[before]?.[0])).toContain('Open a file from the selected repository');
+    const opened = host.opened.length;
+    host.picks = [only('Issue seven'), 'Open a source', (items: any[]) => { writeFileSync(issue, readFileSync(issue, 'utf8') + '\nEdited.'); return items[0]; }];
+    await host.commands.get('codeConductor.knowledge')!(undefined, 'issue:owner/repository#7');
+    expect(external.mock.calls.filter((call) => String(call[0]).includes('/issues/7'))).toHaveLength(1);
+    expect(host.opened.length).toBe(opened);
+    expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(expect.stringContaining('unavailable or changed'));
+    // An in-repository symlink to a file outside it is not treated as a repository file.
+    symlinkSync(join(temp, 'outside.md'), join(repository, 'docs/linked.md'));
+    host.activeEditor = { document: { uri: { scheme: 'file', fsPath: join(repository, 'docs/linked.md') } } };
+    const beforeLink = info.mock.calls.length;
+    await host.commands.get('codeConductor.knowledgeForActiveFile')!();
+    expect(String(info.mock.calls[beforeLink]?.[0])).toContain('Open a file from the selected repository');
+    // A source file changed between listing and picking is refused, not opened.
+    writeFileSync(adrPath, adrText); const amended = adrText; const beforeChange = host.opened.length;
+    host.picks = [only('Decision context'), 'Open a source', (items: any[]) => { expect(items[0].description).toBe('file · locally_matched'); writeFileSync(adrPath, `${amended}Again.\n`); return items[0]; }];
+    await host.commands.get('codeConductor.knowledge')!(undefined, 'file:docs/adr/0001-choice.md');
+    expect(host.opened.length).toBe(beforeChange);
+    // When the editor's text differs from the checked bytes, the document is not shown.
+    const shownBefore = shown.mock.calls.length; const warn = vi.mocked(vscode.window.showWarningMessage);
+    const realOpen = vscode.workspace.openTextDocument;
+    const swapped = vi.spyOn(vscode.workspace, 'openTextDocument').mockImplementation((async (uri: any) => uri?.scheme === 'file' ? { uri, getText: () => 'not what was checked' } : (realOpen as any)(uri)) as any);
+    host.picks = [only('Decision context'), 'Open a source', 'first'];
+    await host.commands.get('codeConductor.knowledge')!(undefined, 'file:docs/adr/0001-choice.md');
+    expect(shown.mock.calls.length).toBe(shownBefore);
+    expect(String(warn.mock.calls.at(-1)?.[0])).toContain('changed while it was being opened');
+    swapped.mockRestore();
+    // The person's own unsaved edits are revealed and labelled, not reported as a disk race.
+    const dirty = vi.spyOn(vscode.workspace, 'openTextDocument').mockImplementation((async (uri: any) => uri?.scheme === 'file' ? { uri, isDirty: true, getText: () => 'unsaved edits' } : (realOpen as any)(uri)) as any);
+    const shownDirty = shown.mock.calls.length; const infoDirty = info.mock.calls.length;
+    host.picks = [only('Decision context'), 'Open a source', 'first'];
+    await host.commands.get('codeConductor.knowledge')!(undefined, 'file:docs/adr/0001-choice.md');
+    expect(shown.mock.calls.length).toBe(shownDirty + 1);
+    expect(String(info.mock.calls[infoDirty]?.[0])).toContain('unsaved edits');
+    dirty.mockRestore();
+    // A path no note could declare (over 500 characters) is reported rather than searched for.
+    const deep = join(repository, 'a'.repeat(200), 'b'.repeat(200)); mkdirSync(deep, { recursive: true });
+    const longFile = join(deep, `${'c'.repeat(100)}.md`); writeFileSync(longFile, 'long');
+    host.activeEditor = { document: { uri: { scheme: 'file', fsPath: longFile } } };
+    const infoLong = info.mock.calls.length;
+    await host.commands.get('codeConductor.knowledgeForActiveFile')!();
+    expect(String(info.mock.calls[infoLong]?.[0])).toContain('too long or contains control characters');
+    // A run that is not recorded for this repository is reported, never opened.
+    const foreignRepository = join(temp, 'foreign-repository'); mkdirSync(foreignRepository);
+    const foreignRunPath = join(runPath, '..', 'CC-foreign-knowledge'); mkdirSync(foreignRunPath, { recursive: true });
+    writeFileSync(join(foreignRunPath, 'manifest.json'), JSON.stringify({ ...run, runId: 'CC-foreign-knowledge', task: { ...run.task, repository: foreignRepository } }));
+    note('Foreign run', 'foreign-run', 'evidence', [{ kind: 'run', id: 'CC-foreign-knowledge' }]);
+    const beforeForeign = host.opened.length; const beforeInfo = info.mock.calls.length;
+    host.picks = [only('Foreign run'), 'Open a source', 'first'];
+    await host.commands.get('codeConductor.knowledge')!(undefined, 'run:CC-foreign-knowledge');
+    expect(host.opened.length).toBe(beforeForeign);
+    expect(String(info.mock.calls[beforeInfo]?.[0])).toContain('No run with that identifier is recorded');
+    for (const path of [decision, issue, evidence]) expect(readFileSync(path, 'utf8')).toContain('Human-owned');
+    } finally { vi.mocked(spawnSync).mockImplementation((() => ({ status: 1 })) as any); }
   });
   it('opens with what the repository needs: decisions, next actions, the latest run, workstation and policy (#138)', async () => {
     const { run, runPath } = await setup(true);

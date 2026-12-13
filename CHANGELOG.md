@@ -4,6 +4,15 @@ All notable Code Conductor changes are recorded here. The project follows a pre-
 
 ## Unreleased
 
+- Close gaps an audit of #141's acceptance criteria found ([evidence](docs/validation/2026-12-13-issue-141-audit.md), [walkthrough](docs/KNOWLEDGE-WALKTHROUGH.md)):
+  - A knowledge note's declared sources can now be opened from **Browse Knowledge** with **Open a source**, after a fresh check that the note is unchanged:
+    - a repository file opens in the editor, inside the repository with no symlinks or extra hard links and no credential-shaped text, labelled stale when it changed, and only when the editor holds the bytes that were checked;
+    - a GitHub issue or pull request opens on GitHub, from the note's identifier matched to the repository's `origin`;
+    - a recorded run opens its summary.
+  - **Find Knowledge by Source** (also under Workstation → Knowledge) and **Find Knowledge for Active File** list the notes that declare a chosen source, or the repository file open in the editor. ADR 0016 gains an amendment for these destinations.
+  - Knowledge refuses a saved vault or repository that has moved, reads a GitHub `origin` only at the top of the repository's own checkout (with a time limit), and refuses an unsupported host before asking for a repository.
+  - The docs now say what notes contain (including the repository's absolute local path) and what a synced vault would share.
+  - A dogfood walkthrough ran against a real Obsidian 1.15.1, and the URI unit tests ran on Windows (on the first version of the change). Codex and Antigravity reviewed it twice, read-only; the evidence lists each finding and what happened to it.
 - Make Obsidian an opt-in layer, off by default (#140, #141, [ADR 0023](docs/adr/0023-optional-knowledge-layer-via-obsidian-cli.md), [evidence](docs/validation/2026-12-13-issue-140-audit.md)):
   - A new user setting, **Code Conductor › Knowledge: Enabled**, controls every knowledge feature. While it is off, there are no knowledge rows, no knowledge commands in the Command Palette, and nothing runs; a repository's workspace settings cannot turn it on. **This hides the knowledge rows for anyone who used them before**: turn the setting on to get them back, with saved connections intact.
   - With it on, **Set Up Knowledge Vault** creates three linked notes in an empty Obsidian vault through the Obsidian CLI, after showing their full text and asking once. It runs only the `obsidian` executable named in the preview, sends only `version`, a vault-path check before each note and `create` without overwrite, reads each note back, stops if the setting is turned off, and then connects the vault.

@@ -58,6 +58,36 @@ this ADR does not activate cloud resources, identity brokers or synchronization.
    atomic no-overwrite semantics. Preserve human prose and prefer explicit
    export when conflicts exist. This ADR authorizes no vault write workflow.
 
+## Amendment, 2026-12-13: opening a note's declared sources
+
+Issue #141's approved slice 6 asks that a relation open "the correct Obsidian note or
+native GitHub/source document", and its acceptance criteria ask that an ADR, a GitHub
+issue and run evidence "resolve to correct notes and back". Item 7 listed only note
+destinations. It is extended with three more fixed destinations for a note's own
+declared sources. Each is reached only after a click-time re-index that finds the
+selected note unchanged:
+
+- **A `file` source** opens in the VS Code editor. Its path must be a safe repository-relative
+  path, resolve canonically inside the selected repository with no symlink in any
+  component, and name a regular file with a single hard link and no credential-shaped
+  text, read again at click time. A `broken` source is not opened. A stale file still
+  opens, labelled stale. The editor shows the file only when its text equals the bytes
+  that were checked; the same check applies to notes and related notes.
+- **An `issue` or `pr` source** opens `https://github.com/<owner>/<repo>/issues/<n>` or
+  `/pull/<n>` through VS Code's external opener. The URL is built from the validated
+  identifier, which indexing already requires to match the selected repository's GitHub
+  `origin`; that origin is read only when the selected repository is itself the top of
+  its Git checkout. The note supplies no URL, and the link says nothing about the issue's or
+  pull request's state.
+- **A `run` source** opens Code Conductor's existing read-only run summary, only when that
+  run is recorded for the selected repository. Otherwise Code Conductor says the
+  reference is unverified.
+
+The reverse direction lists the sources the current index declares, or takes the active
+editor's file when it is inside the selected repository, and shows the notes that declare
+that source. It reads nothing new and writes nothing. These are navigation only. They
+grant no execution authority, and a source's state is never semantic verification.
+
 ## Read and display limits for the first implementation
 
 - At most 200 Markdown files and 400 directory entries, depth at most 8.

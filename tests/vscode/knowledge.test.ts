@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { URI } from 'vscode-uri';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-vi.mock('@code-conductor/git', async (original) => ({ ...await original<typeof import('@code-conductor/git')>(), githubOriginRepository: () => 'owner/repo' }));
-import { indexVault, obsidianOpenUri, relatedKnowledgeNotes, resolveKnowledgeNote, resolveKnowledgeRelation, searchKnowledgeText, validateConnection, type KnowledgeIndex, type KnowledgeNote, type VaultConnection } from '../../apps/vscode/src/knowledge.js';
+vi.mock('@code-conductor/git', async (original) => ({ ...await original<typeof import('@code-conductor/git')>(), githubOriginRepository: () => 'owner/repo', gitTopLevel: (path: string) => path }));
+import { indexVault, knowledgeSources, notesForSource, obsidianOpenUri, openedTextMatches, relatedKnowledgeNotes, resolveKnowledgeNote, resolveKnowledgeRelation, resolveKnowledgeSource, searchKnowledgeText, validateConnection, type KnowledgeIndex, type KnowledgeNote, type VaultConnection } from '../../apps/vscode/src/knowledge.js';
 const roots: string[] = [];
 afterEach(() => { vi.unstubAllEnvs(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -161,6 +161,89 @@ describe('declared knowledge navigation', () => {
       { sourceId: 'beta', targetId: 'alpha', direction: 'outgoing', kind: 'implements', sourceState: 'unverified' },
       { sourceId: 'alpha', targetId: 'beta', direction: 'backlink', kind: 'related_to', sourceState: 'stale' },
     ]));
+  });
+});
+describe.skipIf(process.platform !== 'linux')('declared source navigation (#141)', () => {
+  it('lists each declared source once with its notes, and finds notes from a source', () => {
+    const { connection, repository } = fixture();
+    mkdirSync(join(repository, 'docs')); writeFileSync(join(repository, 'docs/adr.md'), 'adr');
+    writeNote(connection, 'one.md', { sources: [{ kind: 'file', path: 'docs/adr.md', sha256: hash('adr') }, { kind: 'issue', id: 'owner/repo#7' }] });
+    writeNote(connection, 'two.md', { sources: [{ kind: 'issue', id: 'owner/repo#7' }, { kind: 'pr', id: 'owner/repo#8' }, { kind: 'run', id: 'CC-run' }] });
+    writeNote(connection, 'three.md');
+    const index = indexVault(connection);
+    expect(knowledgeSources(index).map((entry) => [entry.key, entry.states, entry.notes.map((item) => item.id)])).toEqual([
+      ['file:docs/adr.md', ['locally_matched'], ['one']],
+      ['issue:owner/repo#7', ['unverified'], ['one', 'two']],
+      ['pr:owner/repo#8', ['unverified'], ['two']],
+      ['run:CC-run', ['unverified'], ['two']],
+    ]);
+    expect(notesForSource(index, 'issue:owner/repo#7').map((item) => item.id)).toEqual(['one', 'two']);
+    expect(notesForSource(index, 'file:docs/other.md')).toEqual([]);
+    expect(notesForSource(index, 'file:../docs/adr.md')).toEqual([]);
+  });
+  it('resolves sources to fixed destinations only after a fresh check, and refuses missing or symlinked files', () => {
+    const { root, connection, repository } = fixture();
+    mkdirSync(join(repository, 'docs')); writeFileSync(join(repository, 'docs/adr.md'), 'adr');
+    const path = writeNote(connection, 'one.md', { sources: [{ kind: 'file', path: 'docs/adr.md', sha256: hash('adr') }, { kind: 'issue', id: 'owner/repo#7' }, { kind: 'pr', id: 'owner/repo#8' }, { kind: 'run', id: 'CC-run' }] });
+    const note = indexVault(connection).notes[0]!;
+    expect(resolveKnowledgeSource(connection, note, 0)).toEqual({ type: 'file', path: join(repository, 'docs/adr.md'), state: 'locally_matched', sha256: hash('adr') });
+    expect(resolveKnowledgeSource(connection, note, 1)).toEqual({ type: 'github', url: 'https://github.com/owner/repo/issues/7', state: 'unverified' });
+    expect(resolveKnowledgeSource(connection, note, 2)).toEqual({ type: 'github', url: 'https://github.com/owner/repo/pull/8', state: 'unverified' });
+    expect(resolveKnowledgeSource(connection, note, 3)).toEqual({ type: 'run', id: 'CC-run', state: 'unverified' });
+    for (const index of [-1, 4, 1.5]) expect(() => resolveKnowledgeSource(connection, note, index)).toThrow(/changed/);
+    // A changed source is resolved as stale, never as matched; the note itself is unchanged.
+    writeFileSync(join(repository, 'docs/adr.md'), 'amended');
+    expect(() => resolveKnowledgeSource(connection, note, 0)).toThrow(/changed/);
+    const current = indexVault(connection).notes[0]!;
+    expect(resolveKnowledgeSource(connection, current, 0)).toMatchObject({ type: 'file', state: 'stale', sha256: hash('amended') });
+    // A missing source, or one replaced by a symlink, is not opened.
+    rmSync(join(repository, 'docs/adr.md'));
+    const missing = indexVault(connection).notes[0]!;
+    expect(missing.sources[0]!.state).toBe('broken');
+    expect(() => resolveKnowledgeSource(connection, missing, 0)).toThrow();
+    writeFileSync(join(root, 'outside.md'), 'adr'); symlinkSync(join(root, 'outside.md'), join(repository, 'docs/adr.md'));
+    const linked = indexVault(connection).notes[0]!;
+    expect(linked.sources[0]!.state).toBe('broken');
+    expect(() => resolveKnowledgeSource(connection, linked, 0)).toThrow();
+    // An edited note must be selected again.
+    writeFileSync(path, readFileSync(path, 'utf8') + '\nEdited.');
+    expect(() => resolveKnowledgeSource(connection, linked, 1)).toThrow(/changed/);
+  });
+  it('refuses credential-shaped and hard-linked sources, and a connection whose folders moved (#141)', () => {
+    const { root, connection, repository } = fixture();
+    mkdirSync(join(repository, 'docs'));
+    const secret = 'password = hunter2-example-value'; writeFileSync(join(repository, 'docs/secret.md'), secret);
+    writeFileSync(join(root, 'outside.md'), 'linked'); linkSync(join(root, 'outside.md'), join(repository, 'docs/linked.md'));
+    writeNote(connection, 'one.md', { sources: [{ kind: 'file', path: 'docs/secret.md', sha256: hash(secret) }, { kind: 'file', path: 'docs/linked.md', sha256: hash('linked') }] });
+    const index = indexVault(connection); const note = index.notes[0]!;
+    expect(note.sources.map((source) => source.state)).toEqual(['broken', 'broken']);
+    for (const index of [0, 1]) expect(() => resolveKnowledgeSource(connection, note, index)).toThrow();
+    // A saved connection whose repository is now reached through a symlink is not followed.
+    renameSync(repository, repository + '-moved'); symlinkSync(repository + '-moved', repository);
+    expect(() => indexVault(connection)).toThrow(/moved/);
+    expect(() => searchKnowledgeText(connection, index, 'annotation')).toThrow(/moved/);
+  });
+  it('merges issue and pull request keys that differ only in letter case (#141)', () => {
+    const { connection } = fixture();
+    writeNote(connection, 'one.md', { sources: [{ kind: 'issue', id: 'Owner/Repo#7' }] });
+    writeNote(connection, 'two.md', { sources: [{ kind: 'issue', id: 'owner/repo#7' }, { kind: 'pr', id: 'owner/repo#8' }] });
+    writeNote(connection, 'three.md', { sources: [{ kind: 'pr', id: 'OWNER/repo#8' }] });
+    const index = indexVault(connection);
+    expect(knowledgeSources(index).map((entry) => entry.key)).toEqual(['issue:owner/repo#7', 'pr:owner/repo#8']);
+    expect(notesForSource(index, 'issue:owner/repo#7').map((item) => item.id)).toEqual(['one', 'two']);
+    expect(notesForSource(index, 'pr:owner/repo#8').map((item) => item.id)).toEqual(['three', 'two']);
+  });
+  it('accepts opened editor text only when it equals the checked bytes (#141)', () => {
+    const { repository } = fixture();
+    const path = join(repository, 'note.md'); writeFileSync(path, 'line one\nline two');
+    const sha = hash('line one\nline two');
+    expect(openedTextMatches(path, sha, 'line one\nline two')).toBe(true);
+    expect(openedTextMatches(path, sha, '\uFEFFline one\r\nline two')).toBe(true);
+    expect(openedTextMatches(path, sha, 'line one\rline two')).toBe(true);
+    expect(openedTextMatches(path, sha, 'line one\nline 2')).toBe(false);
+    expect(openedTextMatches(path, hash('other'), 'line one\nline two')).toBe(false);
+    writeFileSync(path, 'line one\nline two, edited');
+    expect(openedTextMatches(path, sha, 'line one\nline two')).toBe(false);
   });
 });
 describe.skipIf(process.platform !== 'linux')('on-demand note-text search', () => {

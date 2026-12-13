@@ -3,11 +3,12 @@ import { isAbsolute } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('node:child_process', async (original) => ({ ...await original<typeof import('node:child_process')>(), spawnSync: vi.fn() }));
 let githubOriginRepository: typeof import('../../packages/git/src/index.js').githubOriginRepository;
+let gitTopLevel: typeof import('../../packages/git/src/index.js').gitTopLevel;
 const spawn = vi.mocked(spawnSync);
 beforeEach(async () => {
   spawn.mockReset();
   vi.resetModules();
-  ({ githubOriginRepository } = await import('../../packages/git/src/index.js'));
+  ({ githubOriginRepository, gitTopLevel } = await import('../../packages/git/src/index.js'));
 });
 describe('bounded GitHub origin navigation identity', () => {
   it('retains safe Git flags and absolute executable while bounding time and output', () => {
@@ -25,5 +26,18 @@ describe('bounded GitHub origin navigation identity', () => {
     expect(githubOriginRepository('/repository')).toBeUndefined();
     spawn.mockReturnValue({ status: 0, stdout: 'https://other.invalid/owner/repo.git', signal: null } as never);
     expect(githubOriginRepository('/repository')).toBeUndefined();
+  });
+  it('bounds the checkout top-level lookup the same way and fails closed (#141)', () => {
+    spawn.mockReturnValue({ status: 0, stdout: '/repository\n', stderr: '', signal: null } as never);
+    expect(gitTopLevel('/repository/sub')).toBe('/repository');
+    const [, args, options] = spawn.mock.calls[0]!;
+    expect(args).toEqual(expect.arrayContaining(['rev-parse', '--show-toplevel']));
+    expect(options).toMatchObject({ timeout: 2000, maxBuffer: 8192, shell: false, killSignal: 'SIGKILL' });
+    spawn.mockReturnValue({ status: null, stdout: '', error: new Error('timeout') } as never);
+    expect(gitTopLevel('/repository')).toBeUndefined();
+    spawn.mockReturnValue({ status: 128, stdout: '', stderr: 'not a git repository', signal: null } as never);
+    expect(gitTopLevel('/repository')).toBeUndefined();
+    spawn.mockReturnValue({ status: 0, stdout: '', signal: null } as never);
+    expect(gitTopLevel('/repository')).toBeUndefined();
   });
 });

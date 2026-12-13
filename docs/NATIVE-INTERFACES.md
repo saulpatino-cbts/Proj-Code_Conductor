@@ -61,7 +61,10 @@ commands it starts on your click are the read-only `ccon handoff` and `ccon next
 Code task terminal. Opening Source Control and the official sign-in documentation are the only other
 operations, besides opening a run's recorded draft pull request and its Checks on GitHub
 (after checking the repository's origin) and, with the opt-in knowledge setting on, the
-Obsidian CLI commands of **Set Up Knowledge Vault** (ADR 0023, D-060).
+Obsidian CLI commands of **Set Up Knowledge Vault** (ADR 0023, D-060). The knowledge setting
+also allows opening a note's declared source: a repository file in the editor, a GitHub
+issue or pull request matched to the repository's origin, or a recorded run's summary
+(ADR 0016 amendment).
 
 ## Sign-in guidance
 

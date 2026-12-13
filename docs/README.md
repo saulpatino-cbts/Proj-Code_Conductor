@@ -65,6 +65,7 @@ documents link to it instead of duplicating its full guidance.
 ## Optional knowledge navigation
 
 - [Obsidian integration](OBSIDIAN-INTEGRATION.md) — current implementation boundary.
+- [Knowledge layer walkthrough](KNOWLEDGE-WALKTHROUGH.md) — the optional knowledge layer from an empty vault to linked notes, with one recorded run against a real Obsidian.
 - [ADR 0016](adr/0016-local-first-knowledge-navigation.md) — reviewed local-first
   design proposal and its quality/implementation gates.
 
