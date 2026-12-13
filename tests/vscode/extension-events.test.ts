@@ -14,7 +14,7 @@ vi.mock('vscode', async () => {
   return {
     Uri: URI, env: { get remoteName() { return host.remoteName; }, openExternal: async () => false },
     TreeItem: class { constructor(public label: string) {} }, ThemeIcon: class {}, ThemeColor: class {},
-    MarkdownString: class { appendText() {} },
+    MarkdownString: class { value = ''; appendText(text: string) { this.value += text; return this; } },
     EventEmitter: class { handlers = new Set<(value: any) => void>(); event = (handler: (value: any) => void) => { this.handlers.add(handler); return { dispose: () => this.handlers.delete(handler) }; }; fire(value: any) { host.changes.push(value); for (const handler of this.handlers) handler(value); } },
     TreeItemCollapsibleState: { Expanded: 2, Collapsed: 1, None: 0 }, StatusBarAlignment: { Left: 1 },
     TaskScope: { Workspace: 1 }, TaskRevealKind: { Always: 1 }, TaskPanelKind: { Dedicated: 1 },
@@ -463,6 +463,21 @@ describe('extension task, evidence and knowledge events', () => {
     host.folders = [];
     await host.commands.get('codeConductor.refresh')!();
     expect(host.statusItems.at(-1)).toMatchObject({ text: '$(radio-tower) Conductor: No Workspace', command: 'codeConductor.doctor' });
+  });
+  it('writes tooltips as plain text without Markdown syntax that the escaped tooltip would show literally', async () => {
+    const { runPath, run } = await setup(true);
+    writeFileSync(join(runPath, 'manifest.json'), JSON.stringify({ ...run, results: [awaitingResult] }));
+    await host.commands.get('codeConductor.refreshRuns')!();
+    const all = (nodes: any[]): any[] => nodes.flatMap((node: any) => [node, ...all(node.children ?? [])]);
+    const trees = ['codeConductor.overview', 'codeConductor.runs', 'codeConductor.workstation', 'codeConductor.policy'];
+    const tips = trees.flatMap((id) => all(host.trees.get(id).getChildren().map((item: any) => item.node))).map((node: any) => node.tooltip).filter((tip: any) => tip && typeof tip === 'object');
+    expect(tips.length).toBeGreaterThan(5);
+    for (const tip of tips) expect(tip.value).not.toContain('**');
+    const runTip = all(rows()).find((node: any) => node.contextValue === 'run').tooltip.value;
+    expect(runTip.startsWith(`${run.runId} · risk R1`)).toBe(true);
+    const client = all(host.trees.get('codeConductor.workstation').getChildren().map((item: any) => item.node)).find((node: any) => node.label === 'OpenAI Codex');
+    expect(client.tooltip.value).not.toContain('`');
+    expect(client.tooltip.value).toContain('Command: codex');
   });
   it('provides repository selection and honest optional APM status in the sidebar', async () => {
     const { run } = await setup(false);

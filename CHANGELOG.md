@@ -4,6 +4,8 @@ All notable Code Conductor changes are recorded here. The project follows a pre-
 
 ## Unreleased
 
+- Show sidebar tooltips without stray Markdown syntax (#139). The tooltips for AI clients, runs, assignments, next actions and roles showed `**OpenAI Codex**`, `` `codex` `` and `**Doctor**` literally, because every tooltip is escaped plain text so that run data cannot inject Markdown. The templates now use plain text too; run data stays escaped. Found by the Windows Doctor click-through ([evidence](docs/validation/2026-12-12-windows-vsix-clickthrough.md)).
+
 - Say **Conductor: No repository selected** in the status bar of a multi-root workspace before a repository is picked (#139), and open the repository picker when it is clicked. It said "Conductor: No Workspace" although a workspace was open, unlike the views. Found by the Windows click-through follow-up ([evidence](docs/validation/2026-12-12-windows-vsix-clickthrough.md)).
 
 - Show the first run on a clean machine without a manual refresh (#139). Until the run store exists, the extension now checks for it every 5 seconds (one `lstat`, nothing created). Once it appears, the extension arms the watcher and refreshes. Before, a first run started from a terminal stayed hidden until the window was reloaded or refreshed by hand, because only a Code Conductor task end or a Refresh button looked again. The Windows click-through that found this is recorded in [docs/validation/2026-12-12-windows-vsix-clickthrough.md](docs/validation/2026-12-12-windows-vsix-clickthrough.md).
