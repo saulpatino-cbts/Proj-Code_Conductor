@@ -192,8 +192,15 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   file changes, and Doctor no longer calls a lock file verified. The same build passed
   on a second host, Linux arm64 under WSL. Remaining: a repository cloned at a path an
   earlier repository used, and the trusted state after a smoke test.
-- [#140](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/140): remaining
-  orchestration UX acceptance, source-linked evidence and desktop validation.
+- [#140](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/140): an audit of
+  every acceptance criterion on 2026-12-13
+  ([evidence](validation/2026-12-13-issue-140-audit.md)) fixed three gaps: pull request and
+  checks links from the run's journal (origin checked on click), Source Control limited to
+  the selected repository's worktrees, and view-level tests for refused approvals and
+  action clicks. Remaining: an executed R2 fixture rendered in the tree, head commit and
+  approval timestamps in the summary, a CLI re-plan command, the `human_required` status and
+  per-assignment timestamps in the schema, GitHub Gatekeeper links, and a dated VSIX smoke
+  with activation timing at the current build.
 - [#142](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/142): full APM
   select/preview/approve/install/audit/update/removal workflow. An audit of every acceptance
   criterion on 2026-12-13, with Codex and Antigravity as outside reviewers, found and fixed
@@ -205,9 +212,12 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   backlinks (criterion 7, with #141), planner use of packs (needs the ADR 0019 decision),
   presets, and the new rows in a live VS Code window.
 - [#141](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/141):
-  on-demand note-text search added (no retained index). Remaining: native
-  navigation validation on a real install, and reviewed note-template/write
-  workflows, which need an ADR for vault-write authority first. No automatic vault write is authorized
+  knowledge is now opt-in and off by default, and **Set Up Knowledge Vault** creates the
+  first notes in an empty vault through the Obsidian CLI after a full preview
+  ([ADR 0023](adr/0023-optional-knowledge-layer-via-obsidian-cli.md)); it has not yet been
+  run against a real Obsidian install. On-demand note-text search added (no retained index). Remaining: native
+  navigation validation on a real install, and any note edit, regeneration or update
+  workflow, which ADR 0023 leaves to its own reviewed slice. No automatic vault write is authorized
   by connection.
 - #137 (a cloud-synced Second Brain) was closed as not planned on 2026-12-10: the
   owner confirmed it was never Code Conductor scope. #138 stays open for the sidebar's

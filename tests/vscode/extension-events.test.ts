@@ -1,11 +1,16 @@
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { RunStore } from '../../packages/evidence/src/index.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 const host = vi.hoisted(() => ({
-  watchers: [] as any[], pickOptions: [] as any[], trusted: true, remoteName: undefined as string | undefined, cloneTaskExecutions: false, dialogs: [] as any[], picks: [] as any[], opened: [] as any[], tasks: [] as any[], folders: [] as any[], commands: new Map<string, (...args: any[]) => any>(), trees: new Map<string, any>(), providers: new Map<string, any>(), documents: new Map<string, any>(), listeners: new Map<string, (event: any) => any>(), changes: [] as any[], prompts: 0, statusItems: [] as any[], inputs: [] as any[], inputOptions: [] as any[],
+  // The user-level value of codeConductor.knowledge.enabled; the knowledge tests below exercise the enabled layer.
+  knowledgeSetting: true as boolean | undefined, knowledgeWorkspaceSetting: undefined as boolean | undefined,
+  // VS Code's effective value, when it differs from what inspect() reports (for example in a non-default profile).
+  knowledgeEffective: undefined as boolean | undefined,
+  watchers: [] as any[], pickOptions: [] as any[], trusted: true, remoteName: undefined as string | undefined, cloneTaskExecutions: false, dialogs: [] as any[], picks: [] as any[], opened: [] as any[], tasks: [] as any[], folders: [] as any[], commands: new Map<string, (...args: any[]) => any>(), trees: new Map<string, any>(), providers: new Map<string, any>(), documents: new Map<string, any>(), listeners: new Map<string, (event: any) => any>(), changes: [] as any[], prompts: 0, statusItems: [] as any[], inputs: [] as any[], inputOptions: [] as any[], previews: [] as string[],
 }));
 vi.mock('vscode', async () => {
   const { URI } = await import('vscode-uri');
@@ -24,11 +29,16 @@ vi.mock('vscode', async () => {
       get isTrusted() { return host.trusted; }, get textDocuments() { return [...host.documents.values()]; }, get workspaceFolders() { return host.folders; },
       registerTextDocumentContentProvider: (scheme: string, provider: any) => { host.providers.set(scheme, provider); return provider.onDidChange?.((uri: any) => { const doc = host.documents.get(uri.toString()); if (doc) doc.text = provider.provideTextDocumentContent(uri); }) ?? disposable(); },
       openTextDocument: async (uri: any) => {
+        if (uri && typeof uri.content === 'string') { host.previews.push(uri.content); return { uri, text: uri.content, getText() { return uri.content; } }; }
         host.opened.push(uri); const key = uri.toString();
         if (!host.documents.has(key)) host.documents.set(key, { uri, text: host.providers.get(uri.scheme)?.provideTextDocumentContent(uri) ?? '', getText() { return this.text; } });
         return host.documents.get(key);
       },
-      onDidChangeWorkspaceFolders: listen('folders'), onDidGrantWorkspaceTrust: listen('trust'),
+      onDidChangeWorkspaceFolders: listen('folders'), onDidGrantWorkspaceTrust: listen('trust'), onDidChangeConfiguration: listen('configuration'),
+      getConfiguration: (section: string) => ({
+        inspect: (key: string) => (section === 'codeConductor' && key === 'knowledge.enabled' ? { globalValue: host.knowledgeSetting, workspaceValue: host.knowledgeWorkspaceSetting } : undefined),
+        get: (key: string) => (section === 'codeConductor' && key === 'knowledge.enabled' ? host.knowledgeEffective ?? host.knowledgeSetting ?? host.knowledgeWorkspaceSetting : undefined),
+      }),
       createFileSystemWatcher: (pattern: any) => { host.watchers.push(pattern); const kind = String(pattern?.pattern ?? '').includes('apm.yml') ? 'apm' : 'file'; return { dispose() {}, onDidCreate: listen(`${kind}Create`), onDidChange: listen(`${kind}Change`), onDidDelete: listen(`${kind}Delete`) }; },
     },
     window: {
@@ -71,7 +81,7 @@ afterEach(() => {
   for (const item of subscriptions) item.dispose(); subscriptions = [];
   if (temp) rmSync(temp, { recursive: true, force: true });
   host.folders = []; host.commands.clear(); host.trees.clear(); host.providers.clear(); host.documents.clear(); host.listeners.clear(); host.changes = [];
-  host.trusted = true; host.remoteName = undefined; host.dialogs = []; host.picks = []; host.prompts = 0; host.opened = []; host.tasks = [];
+  host.knowledgeSetting = true; host.knowledgeWorkspaceSetting = undefined; host.knowledgeEffective = undefined; host.trusted = true; host.remoteName = undefined; host.dialogs = []; host.picks = []; host.prompts = 0; host.opened = []; host.tasks = []; host.previews = [];
   host.cloneTaskExecutions = false; host.watchers = []; host.pickOptions = []; host.statusItems = []; host.inputs = []; host.inputOptions = [];
   vi.restoreAllMocks();
   vi.unstubAllEnvs(); vi.useRealTimers();
@@ -411,7 +421,7 @@ describe('extension task, evidence and knowledge events', () => {
     await host.commands.get('codeConductor.disconnectKnowledge')!();
     expect(cache?.statistics).toEqual({ entries: 0, bytes: 0, parsed: 0, reused: 0 });
     expect([...state.keys()].some((key) => key.startsWith('codeConductor.knowledge.'))).toBe(false);
-    expect(host.trees.get('codeConductor.workstation').getChildren().map((item: any) => item.node).find((node: any) => node.label === 'Knowledge').children.map((node: any) => node.label)).toEqual(['Connect / browse knowledge']);
+    expect(host.trees.get('codeConductor.workstation').getChildren().map((item: any) => item.node).find((node: any) => node.label === 'Knowledge').children.map((node: any) => node.label)).toEqual(['Connect / browse knowledge', 'Set up an empty vault']);
     expect(readFileSync(notePath, 'utf8')).toBe(text);
   });
   it.skipIf(process.platform !== 'linux')('follows declared links in the editor after a fresh click-time check', async () => {
@@ -606,6 +616,100 @@ describe('extension task, evidence and knowledge events', () => {
     const review = rows().find((node: any) => node.contextValue === 'run').children.find((node: any) => node.label.startsWith('reviewer ·'));
     expect(review.description).toBe('blocked · A (failed)');
   });
+  it('keeps the optional knowledge layer off unless the user turns it on, and works without it', async () => {
+    host.knowledgeSetting = undefined;
+    // A repository's own workspace settings cannot turn it on.
+    host.knowledgeWorkspaceSetting = true;
+    const scan = vi.spyOn(knowledge, 'indexVault');
+    const setupState = await setup(false);
+    const vscode = await import('vscode');
+    const workstation = () => host.trees.get('codeConductor.workstation').getChildren().map((item: any) => item.node);
+    const runChildren = () => rows().find((node: any) => node.contextValue === 'run').children.map((node: any) => node.label);
+    expect(workstation().some((node: any) => node.label === 'Knowledge')).toBe(false);
+    expect(runChildren()).not.toContain('Related knowledge');
+    expect(runChildren().length).toBeGreaterThan(0);
+    // A saved connection stays saved: a command reached while the layer is off changes nothing.
+    const saved = { vault: temp, folder: 'notes', repository: host.folders[0].uri.fsPath };
+    setupState.state.set(`codeConductor.knowledge.${encodeURIComponent(saved.repository)}`, saved);
+    const info = vi.mocked(vscode.window.showInformationMessage);
+    for (const command of ['codeConductor.knowledge', 'codeConductor.connectKnowledge', 'codeConductor.searchKnowledge', 'codeConductor.disconnectKnowledge', 'codeConductor.setupKnowledgeVault']) {
+      const before = info.mock.calls.length;
+      await host.commands.get(command)!();
+      // Each command says the layer is off, by itself, and does nothing else.
+      expect(info.mock.calls.slice(before).map((call) => [String(call[0]).startsWith('Knowledge is off'), call[1]]), command).toEqual([[true, 'Open Settings']]);
+    }
+    expect(host.prompts).toBe(0);
+    expect(scan).not.toHaveBeenCalled();
+    expect(setupState.state.get(`codeConductor.knowledge.${encodeURIComponent(saved.repository)}`)).toEqual(saved);
+    setupState.state.delete(`codeConductor.knowledge.${encodeURIComponent(saved.repository)}`);
+    // Turning it on in user settings shows the rows without a reload: the settings listener redraws by itself.
+    const toggle = async (value: boolean | undefined) => {
+      host.knowledgeSetting = value;
+      host.listeners.get('configuration')!({ affectsConfiguration: (key: string) => key === 'codeConductor.knowledge.enabled' });
+      await vi.advanceTimersByTimeAsync(1);
+    };
+    await toggle(true);
+    expect(workstation().find((node: any) => node.label === 'Knowledge').children.map((node: any) => node.label)).toEqual(['Connect / browse knowledge', 'Set up an empty vault']);
+    expect(runChildren()).toContain('Related knowledge');
+    // And turning it off again hides them the same way.
+    await toggle(undefined);
+    expect(workstation().some((node: any) => node.label === 'Knowledge')).toBe(false);
+    expect(runChildren()).not.toContain('Related knowledge');
+    // In a non-default profile the user's application-scoped value can be in effect without showing as globalValue.
+    host.knowledgeWorkspaceSetting = undefined; host.knowledgeEffective = true;
+    await toggle(undefined);
+    expect(runChildren()).toContain('Related knowledge');
+    // But an effective value is never trusted while a workspace value exists: that could be the repository's.
+    host.knowledgeWorkspaceSetting = true;
+    await toggle(undefined);
+    expect(runChildren()).not.toContain('Related knowledge');
+  });
+  it.skipIf(process.platform !== 'linux')('sets up an empty vault through the Obsidian CLI only after its preview is approved, then connects it', async () => {
+    const { run, state } = await setup(false);
+    vi.useRealTimers();
+    const vscode = await import('vscode');
+    const warn = vi.mocked(vscode.window.showWarningMessage);
+    const vault = join(temp, 'Vault'); mkdirSync(join(vault, '.obsidian'), { recursive: true });
+    // A stand-in for the Obsidian CLI: it logs each command and creates notes as the documented create command does.
+    const bin = join(temp, 'bin'); mkdirSync(bin);
+    // It runs outside the vault (Code Conductor runs it from its own folder), so it is told where the vault is.
+    writeFileSync(join(bin, 'vault-path'), vault);
+    writeFileSync(join(bin, 'obsidian'), `#!${process.execPath}\n` + String.raw`const fs = require('fs'); const path = require('path');
+const args = process.argv.slice(2);
+const vault = fs.readFileSync(path.join(__dirname, 'vault-path'), 'utf8');
+fs.appendFileSync(path.join(__dirname, 'obsidian.log'), args.slice(0, 2).join(' ') + ' #' + args.length + (process.cwd() === __dirname ? '' : ' wrong-cwd') + '\n');
+if (args[0] === 'version') { console.log('1.12.7'); process.exit(0); }
+if (args[1] === 'vault' && args[2] === 'info=path') { console.log(vault); process.exit(0); }
+if (args[1] === 'create') { const target = path.join(vault, args[2].slice(5)); fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, args[3].slice(8).split('\\n').join('\n'), { flag: 'wx' }); process.exit(0); }
+process.exit(2);
+`, { mode: 0o755 });
+    // An obsidian inside the repository is never trusted, even first on PATH.
+    writeFileSync(join(run.task.repository, 'obsidian'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    vi.stubEnv('PATH', `${run.task.repository}:${process.env.PATH}`);
+    host.dialogs = [[{ scheme: 'file', fsPath: vault }]];
+    await host.commands.get('codeConductor.setupKnowledgeVault')!();
+    expect(warn).toHaveBeenLastCalledWith(expect.stringContaining('is not trusted'));
+    expect(host.previews).toEqual([]);
+    rmSync(join(run.task.repository, 'obsidian'));
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH}`);
+    // Declining the preview writes nothing and runs no CLI command.
+    host.dialogs = [[{ scheme: 'file', fsPath: vault }]]; warn.mockResolvedValueOnce(undefined as any);
+    await host.commands.get('codeConductor.setupKnowledgeVault')!();
+    expect(readdirSync(vault)).toEqual(['.obsidian']);
+    expect(existsSync(join(bin, 'obsidian.log'))).toBe(false);
+    host.dialogs = [[{ scheme: 'file', fsPath: vault }]]; warn.mockResolvedValueOnce('Create 3 notes' as any);
+    await host.commands.get('codeConductor.setupKnowledgeVault')!();
+    // The preview named the executable and showed every note in full.
+    expect(host.previews.at(-1)).toContain(`Obsidian CLI: ${realpathSync(join(bin, 'obsidian'))}`);
+    expect(host.previews.at(-1)).toContain('Code Conductor/repository/Runs and lessons.md');
+    // The vault is checked before every create; every create has exactly four arguments, so never `overwrite`.
+    expect(readFileSync(join(bin, 'obsidian.log'), 'utf8').trim().split('\n')).toEqual(['version #1', 'vault=Vault vault #3', 'vault=Vault create #4', 'vault=Vault vault #3', 'vault=Vault create #4', 'vault=Vault vault #3', 'vault=Vault create #4']);
+    expect(readdirSync(join(vault, 'Code Conductor/repository')).sort()).toEqual(['Decisions.md', 'Project overview.md', 'Runs and lessons.md']);
+    expect(readFileSync(join(vault, 'Code Conductor/repository/Project overview.md'), 'utf8')).toContain(`repository: ${realpathSync(run.task.repository)}`);
+    expect(state.get(`codeConductor.knowledge.${encodeURIComponent(run.task.repository)}`)).toMatchObject({ folder: 'Code Conductor/repository' });
+    const knowledgeRows = host.trees.get('codeConductor.workstation').getChildren().map((item: any) => item.node).find((node: any) => node.label === 'Knowledge').children;
+    expect(knowledgeRows.map((node: any) => node.label)).toContain('Browse related knowledge');
+  });
   it('does not scan knowledge in Restricted Mode or on remote hosts', async () => {
     const scan = vi.spyOn(knowledge, 'indexVault');
     await setup(false);
@@ -733,6 +837,130 @@ describe('extension task, evidence and knowledge events', () => {
     host.picks.push(undefined);
     await host.commands.get('codeConductor.nextActions')!(run.runId);
     expect(host.pickOptions.at(-1)?.placeHolder).toBe(`${run.runId}: changes_required`);
+  });
+
+  it('never renders a run as ready when an approval was refused or the risk needs a person (#140)', async () => {
+    const { runPath, run } = await setup(false);
+    const write = (extra: object) => writeFileSync(join(runPath, 'manifest.json'), JSON.stringify({ ...run, ...extra }));
+    const completed = (run.assignments as any[]).map((assignment: any) => ({ taskId: 'T', assignmentId: assignment.id, agentId: assignment.agentId, role: assignment.role, stance: assignment.stance, provider: assignment.provider, harness: assignment.harness, billingChannel: assignment.billingChannel, status: 'completed', changes: [], tests: [], evidence: [], findings: [], risks: [], blockers: [], recommendation: 'continue' }));
+    const ready = { results: completed, gates: [{ gate: 'tests', status: 'passed', blocking: true, evidenceIds: [] }], mergeDecision: { decision: 'ready', rationale: 'Recorded ready.', evidenceIds: [] } };
+    const at = new Date().toISOString();
+    const approval = (status: string) => ({ requestDigest: 'f'.repeat(64), action: 'deployment', runId: run.runId, taskId: 'T', recipient: 'github', revision: 'b'.repeat(40), status, approver: 'terminal', requestedAt: at, decidedAt: at, summary: 'Open a draft pull request' });
+    const runRow = () => rows().find((row: any) => row.contextValue === 'run');
+    // A committed builder worktree under the Code Conductor root: what a ready run needs to offer a pull request.
+    const worktree = join(temp, 'home', 'worktrees', 'repository', run.runId, 'A'); mkdirSync(worktree, { recursive: true });
+    Object.assign(ready, { results: completed.map((result: any) => ({ ...result, changes: ['a.ts'] })), worktrees: [{ assignmentId: 'A', path: worktree, branch: `cc/${run.runId}/A`, baseSha: 'a'.repeat(40) }] });
+    // The control: the same evidence with nothing refused is ready, and offers the pull request.
+    write(ready);
+    await host.commands.get('codeConductor.refreshRuns')!();
+    expect(runRow().decision).toBe('ready');
+    expect(runRow().children.map((child: any) => child.label)).toContain('Open a draft pull request');
+    const cases: [string, object][] = [...['denied', 'missing', 'expired', 'changed'].map((status): [string, object] => [status, { approvals: [approval(status)] }]), ['R3', { task: { ...run.task, risk: 'R3' } }]];
+    for (const [label, extra] of cases) {
+      write({ ...ready, ...extra });
+      await host.commands.get('codeConductor.refreshRuns')!();
+      const row = runRow();
+      expect(row.decision, label).toBe('human_required');
+      expect(row.children[0].label, label).toBe('Decision: human_required');
+      expect(row.children.map((child: any) => child.label), label).not.toContain('Open a draft pull request');
+    }
+  });
+
+  it('clicking any action row only copies, shows or starts a read-only command: no push, pull request, run or provider (#140)', async () => {
+    const { runPath, run } = await setup(false);
+    const base = { taskId: 'T', assignmentId: 'A', agentId: 'builder', role: 'builder', stance: 'constructive', provider: 'openai', harness: 'codex', billingChannel: 'subscription', changes: [], tests: [], evidence: [], findings: [], risks: [], blockers: [] };
+    const at = new Date().toISOString();
+    const states: object[] = [
+      { results: [awaitingResult] },
+      { results: [{ ...base, status: 'failed', recommendation: 'changes_required' }], gates: [{ gate: 'tests', status: 'failed', blocking: true, evidenceIds: [] }] },
+      { results: [{ ...base, status: 'completed', recommendation: 'continue' }], gates: [{ gate: 'tests', status: 'passed', blocking: true, evidenceIds: [] }], mergeDecision: { decision: 'ready', rationale: 'Recorded ready.', evidenceIds: [] }, approvals: [{ requestDigest: 'f'.repeat(64), action: 'deployment', runId: run.runId, taskId: 'T', recipient: 'github', revision: 'b'.repeat(40), status: 'denied', approver: 'terminal', requestedAt: at, decidedAt: at, summary: 'Open a draft pull request' }] },
+      // Ready with a committed builder worktree: Review in Source Control and Open a draft pull request are offered.
+      { results: [{ ...base, status: 'completed', recommendation: 'continue', changes: ['a.ts'] }], gates: [{ gate: 'tests', status: 'passed', blocking: true, evidenceIds: [] }], mergeDecision: { decision: 'ready', rationale: 'Recorded ready.', evidenceIds: [] }, worktrees: [{ assignmentId: 'A', path: join(temp, 'home', 'worktrees', 'repository', run.runId, 'A'), branch: `cc/${run.runId}/A`, baseSha: 'a'.repeat(40) }] },
+    ];
+    mkdirSync(join(temp, 'home', 'worktrees', 'repository', run.runId, 'A'), { recursive: true });
+    const offered: string[] = [];
+    const vscode = await import('vscode');
+    const info = vi.mocked(vscode.window.showInformationMessage);
+    let clicked = 0;
+    for (const state of states) {
+      writeFileSync(join(runPath, 'manifest.json'), JSON.stringify({ ...run, ...state }));
+      await host.commands.get('codeConductor.refreshRuns')!();
+      const actions = rows().find((row: any) => row.contextValue === 'run').children.filter((row: any) => row.command?.command === 'codeConductor.performAction');
+      offered.push(...actions.map((row: any) => row.label));
+      for (const row of actions) {
+        const before = host.tasks.length;
+        await host.commands.get('codeConductor.performAction')!(...row.command.arguments);
+        clicked += 1;
+        // Only the read-only handoff and next commands may start, in a visible task.
+        expect(host.tasks.slice(before).map((task: any) => cliArgs(task)[0]).filter((command: string) => !['handoff', 'next'].includes(command)), row.label).toEqual([]);
+      }
+    }
+    expect(clicked).toBeGreaterThan(3);
+    expect(offered).toEqual(expect.arrayContaining(['Open a draft pull request', `Review cc/${run.runId}/A in Source Control`]));
+    // The awaiting run started only its read-only handoff; the others explained themselves and started nothing.
+    expect(host.tasks.map((task: any) => cliArgs(task)[0])).toEqual(['handoff']);
+    expect(info.mock.calls.map((call) => String(call[0]))).toEqual(expect.arrayContaining([expect.stringMatching(/^Human decision required/)]));
+    // The pull request action only offers its commands to copy; the mock declines the copy, so nothing ran.
+    const copy = info.mock.calls.find((call) => String(call[0]).startsWith('Open a draft pull request: copy this command'));
+    expect((copy?.[1] as any)?.detail).toContain(`pr --run ${run.runId} --assignment A --create`);
+    expect((copy?.[1] as any)?.modal).toBe(true);
+  });
+
+  it('links a draft pull request the run opened, and opens it only when it is in this repository\'s origin (#140)', async () => {
+    const { runPath, run } = await setup(false);
+    const vscode = await import('vscode');
+    const external = vi.spyOn(vscode.env, 'openExternal');
+    // This file stubs spawnSync; the origin check here runs real Git against real remotes.
+    const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+    vi.mocked(spawnSync).mockImplementation(actual.spawnSync as any);
+    try {
+    const event = (url: string, repository: string) => JSON.stringify({ at: new Date().toISOString(), runId: run.runId, type: 'pull_request.created', assignmentId: 'A', message: url, data: { repository, head: 'c'.repeat(40), base: 'main' } }) + '\n';
+    writeFileSync(join(runPath, 'events.jsonl'), event('https://github.com/owner/repo/pull/7', 'github.com/owner/repo'));
+    await host.commands.get('codeConductor.refreshRuns')!();
+    const row = rows().find((node: any) => node.contextValue === 'run').children.find((node: any) => node.label === 'Pull request #7');
+    expect(row.children.map((child: any) => child.label)).toEqual(['Checks']);
+    const click = (node: any) => host.commands.get('codeConductor.openPullRequest')!(...node.command.arguments);
+    // Not a Git repository with that origin yet: nothing opens.
+    await click(row);
+    expect(external).not.toHaveBeenCalled();
+    // An enclosing checkout's origin does not count: the selected folder must be the repository's top level.
+    execFileSync('git', ['init', '-q'], { cwd: temp });
+    execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/owner/repo.git'], { cwd: temp });
+    await click(row);
+    expect(external).not.toHaveBeenCalled();
+    rmSync(join(temp, '.git'), { recursive: true, force: true });
+    execFileSync('git', ['init', '-q'], { cwd: run.task.repository });
+    execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/someone-else/repo.git'], { cwd: run.task.repository });
+    await click(row);
+    expect(external).not.toHaveBeenCalled();
+    execFileSync('git', ['remote', 'set-url', 'origin', 'https://github.com/Owner/repo.git'], { cwd: run.task.repository });
+    await click(row.children[0]);
+    expect(String(external.mock.calls.at(-1)?.[0])).toBe('https://github.com/owner/repo/pull/7/checks');
+    host.trusted = false;
+    await click(row);
+    expect(external).toHaveBeenCalledTimes(1);
+    host.trusted = true;
+    // A row drawn for #7 does not open #8 recorded since: it asks for a refresh.
+    writeFileSync(join(runPath, 'events.jsonl'), event('https://github.com/owner/repo/pull/8', 'github.com/owner/repo'));
+    await click(row);
+    expect(external).toHaveBeenCalledTimes(1);
+    // Later events never push the record out of reach; a journal too large to read says so instead of hiding it.
+    const filler = Array.from({ length: 2500 }, (_, index) => JSON.stringify({ at: new Date().toISOString(), runId: run.runId, type: 'assignment.progress', assignmentId: 'A', message: `step ${index}` })).join('\n') + '\n';
+    writeFileSync(join(runPath, 'events.jsonl'), event('https://github.com/owner/repo/pull/7', 'github.com/owner/repo') + filler);
+    await host.commands.get('codeConductor.refreshRuns')!();
+    expect(rows().find((node: any) => node.contextValue === 'run').children.map((node: any) => node.label)).toContain('Pull request #7');
+    writeFileSync(join(runPath, 'events.jsonl'), event('https://github.com/owner/repo/pull/7', 'github.com/owner/repo') + filler.repeat(8));
+    await host.commands.get('codeConductor.refreshRuns')!();
+    const labelsNow = rows().find((node: any) => node.contextValue === 'run').children.map((node: any) => node.label);
+    expect(labelsNow).toContain('Pull request: not shown');
+    expect(labelsNow).not.toContain('Pull request #7');
+    // A URL in another repository than the event names, not https, or with a dot segment, is never linked.
+    for (const [url, repository] of [['https://github.com/attacker/repo/pull/7', 'github.com/owner/repo'], ['http://github.com/owner/repo/pull/7', 'github.com/owner/repo'], ['https://github.com/owner/repo/pull/7?x=1', 'github.com/owner/repo'], ['https://github.com/owner/../pull/7', 'github.com/owner/..']]) {
+      writeFileSync(join(runPath, 'events.jsonl'), event(url!, repository!));
+      await host.commands.get('codeConductor.refreshRuns')!();
+      expect(rows().find((node: any) => node.contextValue === 'run').children.some((node: any) => String(node.label).startsWith('Pull request')), url).toBe(false);
+    }
+    } finally { vi.mocked(spawnSync).mockImplementation((() => ({ status: 1 })) as any); }
   });
 
   it('lists recorded approvals as evidence that opens the summary and never acts', async () => {

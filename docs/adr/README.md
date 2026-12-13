@@ -36,3 +36,4 @@ Do not use an ADR to justify bypassing a failing deterministic gate. Fix the pro
 - [ADR 0020 — Architect-first cloud architecture workflow](0020-architect-first-cloud-architecture-workflow.md).
 - [ADR 0021 — A read-only chat front door: a local MCP server for planning and status](0021-chat-front-door-read-only-mcp-server.md) (Proposed).
 - [ADR 0022 — A local-model lane: a read-only advisory reviewer on loopback](0022-local-model-advisory-reviewer-lane.md) (Proposed).
+- [ADR 0023 — An opt-in knowledge layer created through the Obsidian CLI](0023-optional-knowledge-layer-via-obsidian-cli.md).

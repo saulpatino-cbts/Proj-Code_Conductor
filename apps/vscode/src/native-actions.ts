@@ -1,5 +1,5 @@
-import { realpathSync } from 'node:fs';
-import { isAbsolute, relative } from 'node:path';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { formatCommand, printable, type NextAction } from '@code-conductor/runtime/next-actions';
 
 /**
@@ -23,17 +23,74 @@ const PLAIN_CLI_ARGUMENT = /^(--?)?[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
 function within(root: string, path: string): boolean {
   if (!isAbsolute(path)) return false;
   try {
-    const offset = relative(realpathSync(root), realpathSync(path));
+    const offset = relative(realpathSync.native(root), realpathSync.native(path));
     return offset !== '' && !offset.startsWith('..') && !isAbsolute(offset);
+  } catch { return false; }
+}
+
+/** The trimmed first line of a small regular file that is not a symlink. */
+function smallFileLine(path: string): string | undefined {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat || !stat.isFile() || stat.size > 4096) return undefined;
+  return readFileSync(path, 'utf8').split('\n')[0]!.trim() || undefined;
+}
+
+/** A linked worktree's administrative folder, from the `gitdir:` line of its `.git` file. */
+function adminFolder(worktree: string): string | undefined {
+  const match = /^gitdir: (.+)$/.exec(smallFileLine(join(worktree, '.git')) ?? '');
+  return match ? realpathSync.native(resolve(worktree, match[1]!)) : undefined;
+}
+
+/** The common Git folder an administrative folder belongs to: the one its `commondir` names, or itself when it has none. */
+function commonOf(admin: string): string {
+  const common = smallFileLine(join(admin, 'commondir'));
+  return common ? realpathSync.native(resolve(admin, common)) : admin;
+}
+
+/**
+ * The repository's common Git folder: its real `.git` folder; or, when `.git` is a file, the folder it points
+ * to, which is a linked worktree's administrative folder (with `commondir`) or a `--separate-git-dir` folder.
+ */
+function commonGitFolder(repository: string): string | undefined {
+  const dotGit = join(repository, '.git');
+  const stat = lstatSync(dotGit, { throwIfNoEntry: false });
+  if (stat?.isDirectory()) return realpathSync.native(dotGit);
+  if (!stat?.isFile()) return undefined;
+  const admin = adminFolder(repository);
+  return admin ? commonOf(admin) : undefined;
+}
+
+/**
+ * True when `path` is a linked worktree registered to `repository`: its `.git` file names a folder directly
+ * under the repository's common `.git/worktrees` (a real folder, not a symlink), and that folder's own
+ * `gitdir` file points back to this worktree. A forged pointer from another folder fails the second check.
+ * The shared worktree root holds worktrees of every repository.
+ */
+export function worktreeOf(repository: string, path: string): boolean {
+  if (!isAbsolute(repository) || !isAbsolute(path)) return false;
+  try {
+    const common = commonGitFolder(repository);
+    if (!common) return false;
+    const worktrees = join(common, 'worktrees');
+    const listing = lstatSync(worktrees, { throwIfNoEntry: false });
+    if (!listing || listing.isSymbolicLink() || !listing.isDirectory()) return false;
+    const admin = adminFolder(path);
+    const offset = admin ? relative(worktrees, admin) : '';
+    if (!admin || !offset || offset.startsWith('..') || isAbsolute(offset) || /[\\/]/.test(offset)) return false;
+    const back = smallFileLine(join(admin, 'gitdir'));
+    if (!back || realpathSync.native(resolve(admin, back)) !== realpathSync.native(join(path, '.git'))) return false;
+    // Git takes shared refs and configuration from the admin folder's own `commondir`: it must be this repository's.
+    return commonOf(admin) === common;
   } catch { return false; }
 }
 
 /**
  * With `runtime` (the bundled ccon.js of the installed extension), copied `ccon` commands
- * name it explicitly: an extension install puts nothing on PATH.
+ * name it explicitly: an extension install puts nothing on PATH. With `repository`, Source
+ * Control opens only a worktree of that repository.
  */
-export function nativeOperation(action: NextAction, worktreeRoot: string, runtime?: string): NativeOperation {
-  if (action.kind === 'review_changes' && action.path && isAbsolute(action.path) && within(worktreeRoot, action.path)) {
+export function nativeOperation(action: NextAction, worktreeRoot: string, runtime?: string, repository?: string): NativeOperation {
+  if (action.kind === 'review_changes' && action.path && isAbsolute(action.path) && within(worktreeRoot, action.path) && (repository === undefined || worktreeOf(repository, action.path))) {
     return { type: 'open_source_control', path: action.path };
   }
   const [first] = action.commands ?? [];

@@ -59,7 +59,9 @@ The extension shows a command in a dialog and copies it only when you choose **C
 never runs commands for you. The only
 commands it starts on your click are the read-only `ccon handoff` and `ccon next`, in a VS
 Code task terminal. Opening Source Control and the official sign-in documentation are the only other
-operations.
+operations, besides opening a run's recorded draft pull request and its Checks on GitHub
+(after checking the repository's origin) and, with the opt-in knowledge setting on, the
+Obsidian CLI commands of **Set Up Knowledge Vault** (ADR 0023, D-060).
 
 ## Sign-in guidance
 

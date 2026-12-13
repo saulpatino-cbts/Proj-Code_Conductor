@@ -4,6 +4,14 @@ All notable Code Conductor changes are recorded here. The project follows a pre-
 
 ## Unreleased
 
+- Make Obsidian an opt-in layer, off by default (#140, #141, [ADR 0023](docs/adr/0023-optional-knowledge-layer-via-obsidian-cli.md), [evidence](docs/validation/2026-12-13-issue-140-audit.md)):
+  - A new user setting, **Code Conductor › Knowledge: Enabled**, controls every knowledge feature. While it is off, there are no knowledge rows, no knowledge commands in the Command Palette, and nothing runs; a repository's workspace settings cannot turn it on. **This hides the knowledge rows for anyone who used them before**: turn the setting on to get them back, with saved connections intact.
+  - With it on, **Set Up Knowledge Vault** creates three linked notes in an empty Obsidian vault through the Obsidian CLI, after showing their full text and asking once. It runs only the `obsidian` executable named in the preview, sends only `version`, a vault-path check before each note and `create` without overwrite, reads each note back, stops if the setting is turned off, and then connects the vault.
+- Close gaps an audit of #140's acceptance criteria found:
+  - A run that opened a draft pull request shows **Pull request #N** and **Checks** rows, which open GitHub only after checking that the selected folder is the repository's top level, that its `origin` is the pull request's repository, and that the run still records the pull request the row shows.
+  - **Review in Source Control** opens only a worktree registered to the selected repository (its Git administrative folder points back to it); another repository's worktree under the shared root is offered as commands to copy.
+  - New tests prove that refused approvals (denied, missing, expired, changed) and R3 never render as ready in the tree, and that clicking action rows starts nothing but a read-only handoff or next.
+
 - Close the gaps an audit of #142's acceptance criteria found, with Codex and Antigravity as outside reviewers ([evidence](docs/validation/2026-12-13-issue-142-audit.md)):
   - **Audit Packs** (`ccon apm-audit`) on local Linux or WSL with bubblewrap runs the sandboxed reviewed-policy audit an apply uses, so a repository needs no `apm-policy.yml`. Elsewhere it requires the repository's own regular policy file, says the audit is unsandboxed, and sanitizes the output. `apm --version` no longer runs outside the sandbox.
   - The plan review shows each added file's exact content and a line diff for each replaced one. A saved plan whose digest no longer matches its contents is refused, and apply stops if the chosen plan changed after it was picked.
