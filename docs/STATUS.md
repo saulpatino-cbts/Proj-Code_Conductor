@@ -181,7 +181,9 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   ([evidence](validation/2026-12-12-windows-vsix-clickthrough.md)). A follow-up session
   passed failed and cancelled tasks, multi-root repository selection, the three Refresh
   buttons and Restricted Mode in a real window; the multi-root status bar wording it noted is
-  fixed. Remaining: Doctor client states.
+  fixed. A Doctor session showed installed, signed-in, not-signed-in, healthy and untrusted
+  client states kept apart. Remaining: the trusted state after a smoke test, Codex installed
+  through npm on Windows, and tooltips that show Markdown syntax literally.
 - [#140](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/140): remaining
   orchestration UX acceptance, source-linked evidence and desktop validation.
 - [#142](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/142): full APM
