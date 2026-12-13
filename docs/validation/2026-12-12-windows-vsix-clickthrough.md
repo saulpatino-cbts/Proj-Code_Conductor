@@ -6,7 +6,7 @@
 - **Package:** a VSIX built locally from `main` at `2d5781b` with the test publisher `local-clickthrough`, then a VSIX built from this change.
 - **Profile:** a separate VS Code window with its own user-data and extensions folders, Workspace Trust off for the trusted runs, and a Code Conductor home pointed at a scratch folder with `CODE_CONDUCTOR_HOME`.
 - **Workspaces:** two unrelated scratch Git repositories, `repo-a` and `repo-b`, neither with Code Conductor configuration.
-- **Input:** keyboard through the Command Palette and the tree views, plus screenshots of that window only. Synthetic mouse clicks did not register in this setup, so the view-title Refresh buttons were not exercised.
+- **Input:** keyboard through the Command Palette and the tree views, plus screenshots of that window only. In the first session, synthetic mouse clicks did not register because the input script was not DPI-aware. The follow-up session below fixed that and used the mouse as well.
 
 | Package | `extension.js` SHA-256 | `ccon.js` SHA-256 |
 |---|---|---|
@@ -39,11 +39,29 @@ The 2026-12-10 fix arms the run-store watcher once the `runs` folder exists, but
 3. Seven seconds later, with no refresh, the Overview showed "Latest run: Add a subtract function…" and Runs listed the run.
 4. The dry run left `repo-a` unchanged: same branch, no worktree, clean status.
 
+## Follow-up session: task outcomes, multi-root, Refresh buttons and Restricted Mode
+
+This session used the same host and the package built from the change above (`extension.js` `cd0f60ba…`, `ccon.js` `3654cacf…`). It used the fixture run store with runs for `repo-a`, `repo-b` and a third repository, and a third scratch repository, `repo-c`.
+
+| Check | Result |
+|---|---|
+| A failed task shows as failed | Passed. The window was started with the GitHub CLI's folder removed from its `PATH`, so `ccon doctor` exits 1 (`MISSING required github (gh)`). **Doctor** ran as a task. While it ran, Runs showed "Last task: running". When it ended, Runs showed "Last task: failed" without a refresh, and a warning said "Architect Code Conductor task failed. See its terminal output for diagnostics." The Overview listed GitHub CLI as a missing required tool. |
+| A cancelled task shows as cancelled | Passed. **Doctor** was started, then **Tasks: Terminate Task** stopped it while its output was still partial. Runs showed "Last task: cancelled". A notice said the task ended without an exit status, so completion is unverified. In two earlier attempts, the stop arrived after Doctor had already exited 1, and Runs correctly showed "failed". |
+| A multi-root workspace asks for a repository first | Passed. With `repo-a` and `repo-b` in one workspace and nothing selected, Overview, Runs and Workstation each showed only **Select a repository**, and no run was listed. Enter on that row opened a picker with both folders. |
+| Each selected repository shows only its own state | Passed. After `repo-a` was selected, every view followed it: three runs, its Needs you items, and "Conductor Ready" in the status bar. Enter on the **Repository** row reopened the picker. With `repo-b` selected, the views showed its one run and its own Needs you items. Neither showed the third repository's run. |
+| A task's outcome stays with its repository | Passed. **Doctor** run with `repo-b` selected was titled "(repo-b)" by VS Code and set "Last task: succeeded" in `repo-b`'s Runs. After switching back, `repo-a` showed no task row. |
+| The view-title Refresh buttons work | Passed with the mouse. Nothing watches `apm.lock.yaml`, so creating or deleting it outside VS Code changes the Workstation **Packs** row only on a refresh. After it was created, the row still said "none" 8 s later. **Refresh** on the Overview title changed it to "APM". After deletion, **Refresh** on the Runs title changed it back to "none". After re-creation, **Refresh Local Discovery** on the Workstation title changed it to "APM". The first click on the Overview button had no effect and the second did. The other two worked on the first click. The likely cause is the synthetic cursor, which jumps without moving. |
+| Restricted Mode in a real window | Passed. With Workspace Trust on, **Don't Trust** in Manage Workspace Trust switched the open `repo-a` window to Restricted Mode without a reload. The status bar showed "Conductor: Restricted Mode". The Overview showed "Repository: repo-a · Restricted Mode", "Workstation: not checked" and "Policy: not read". Workstation showed one **Restricted Mode** row. Runs kept listing the three runs, which come from the private run store, not the repository. **Doctor** started no task and said "Trust this workspace through VS Code before running…". Enter on the Workstation **Restricted Mode** row opened Manage Workspace Trust. After **Trust**, every view filled in again without a reload, and the status bar returned to "Conductor Ready". |
+
+**Observed, not fixed here:**
+- In a multi-root workspace with no repository selected, the status bar says "Conductor: No Workspace", although a workspace is open. "No repository selected" would match the views.
+- In Restricted Mode, the Workstation title still shows **Doctor** and **Refresh Local Discovery**. Doctor refuses with a clear message. `docs/UI.md` now says so, instead of implying that the buttons are replaced.
+- `ccon plan` accepts an objective made only of spaces and exits 0. The VS Code input box passes such an objective on.
+
 ## Not covered
 
-- A failed or cancelled task in a real window. `tests/vscode/task-lifecycle.test.ts` covers these with mocks.
-- The view-title Refresh buttons, the mouse in general, and Restricted Mode on this host. The Overview's Restricted Mode screenshots for #138 were taken on this host with an earlier build.
-- A multi-root workspace in a real window.
+- Ending a task with Ctrl+C in its terminal. That reports an exit code, so it shows as failed, not cancelled.
 - Doctor and signed-in, healthy or trusted client states.
+- Adding or removing a workspace folder while the window is open.
 - APM installation, executing runs, providers and pull request actions.
 - macOS.
