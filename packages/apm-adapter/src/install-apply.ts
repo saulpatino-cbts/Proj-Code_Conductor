@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, closeSync, lstatSync, mkdirSync, openSync, readSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { chmodSync, closeSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, relative, sep } from 'node:path';
 import { ApprovalGate, type Approver, type ApprovalOutcome } from '@code-conductor/policy';
 import { conductorHome } from '@code-conductor/core/home';
 import { resolveExecutable } from '@code-conductor/core/processes';
@@ -20,7 +20,8 @@ export class PlanRefusal extends Error {}
 
 export interface AppliedFile { path: string; operation: 'add' | 'replace' | 'remove'; sha256?: string }
 export interface InstallApplication {
-  status: 'applied' | 'not-approved';
+  /** `unchanged`: the recomputed plan writes nothing, so nothing was approved, written or audited. */
+  status: 'applied' | 'not-approved' | 'unchanged';
   repository: string;
   action: InstallAction;
   pack: string;
@@ -110,7 +111,12 @@ class Evidence {
   }
   write(update: Record<string, unknown>): void {
     Object.assign(this.#record, update, { updatedAt: new Date().toISOString() });
-    writeFileSync(this.path, `${JSON.stringify(this.#record, null, 2)}\n`, { mode: 0o600 });
+    // Published by rename, so an interrupted update leaves the previous phase readable, never a truncated record.
+    const temporary = join(dirname(this.path), `.${basename(this.path)}.cc-${randomUUID()}.tmp`);
+    try {
+      writeFileSync(temporary, `${JSON.stringify(this.#record, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+      renameSync(temporary, this.path);
+    } catch (error) { try { unlinkSync(temporary); } catch { /* not created */ } throw error; }
   }
 }
 
@@ -118,7 +124,13 @@ class Evidence {
 class Writer {
   readonly #created: string[] = [];
   readonly #undo: { path: string; before?: string; written?: string; mode?: number }[] = [];
-  constructor(private readonly root: string) {}
+  /** The repository folder's identity when the writer was made, so a different checkout later put at the same path is not touched. */
+  readonly #rootId: { dev: number; ino: number };
+  constructor(private readonly root: string) { const stat = lstatSync(root); this.#rootId = { dev: stat.dev, ino: stat.ino }; }
+  #sameRoot(): boolean {
+    const stat = lstatSync(this.root, { throwIfNoEntry: false });
+    return !!stat && !stat.isSymbolicLink() && stat.isDirectory() && stat.dev === this.#rootId.dev && stat.ino === this.#rootId.ino;
+  }
   #ancestry(path: string): void {
     let current = this.root;
     for (const part of path.split('/').slice(0, -1)) {
@@ -135,12 +147,33 @@ class Writer {
     if (stat && (stat.isSymbolicLink() || !stat.isFile())) throw new Error(`refusing to replace ${step.path}: it is not a regular file`);
     // Recorded before acting, so a failure inside this very step is also considered for restoration.
     this.#undo.push({ path: step.path, ...(before !== undefined ? { before } : {}), ...(step.afterSha256 ? { written: step.afterSha256 } : {}), ...(stat ? { mode: stat.mode & 0o777 } : {}) });
-    if (step.operation === 'remove') { if (stat) unlinkSync(target); return; }
-    const temporary = join(dirname(target), `.${basename(target)}.cc-${randomUUID()}.tmp`);
-    try {
-      writeFileSync(temporary, step.after!, { flag: 'wx', mode: stat ? stat.mode & 0o777 : NEW_FILE_MODE });
-      renameSync(temporary, target);
-    } catch (error) { try { unlinkSync(temporary); } catch { /* not created */ } throw error; }
+    if (step.operation === 'remove') {
+      if (stat) unlinkSync(target);
+    } else {
+      const temporary = join(dirname(target), `.${basename(target)}.cc-${randomUUID()}.tmp`);
+      try {
+        writeFileSync(temporary, step.after!, { flag: 'wx', mode: stat ? stat.mode & 0o777 : NEW_FILE_MODE });
+        renameSync(temporary, target);
+      } catch (error) { try { unlinkSync(temporary); } catch { /* not created */ } throw error; }
+    }
+    // Node has no directory-relative writes, so detect the root or an ancestor swapped for a symlink while
+    // writing or removing; the caller restores.
+    this.#unchangedAncestry(step.path);
+  }
+  /**
+   * The repository root (canonical when the writer was made) and every folder down to `path`'s parent are
+   * still real directories at their canonical place. Checked for root-level paths too.
+   */
+  #unchangedAncestry(path: string): void {
+    const changed = () => new Error(`the repository root or an ancestor of ${path} changed while it was written`);
+    let current = this.root;
+    if (!this.#sameRoot()) throw changed();
+    for (const part of path.split('/').slice(0, -1)) {
+      current = join(current, part);
+      const stat = lstatSync(current, { throwIfNoEntry: false });
+      if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) throw changed();
+    }
+    if (realpathSync(current) !== current) throw changed();
   }
   /**
    * Newest first. A path is restored only while it still holds exactly what this attempt left there
@@ -151,6 +184,8 @@ class Writer {
     for (const entry of [...this.#undo].reverse()) {
       const target = join(this.root, entry.path);
       try {
+        // Never restore or remove through an ancestor that is no longer a real directory inside the repository.
+        this.#unchangedAncestry(entry.path);
         const stat = lstatSync(target, { throwIfNoEntry: false });
         let current: string | undefined;
         if (stat) { if (stat.isSymbolicLink() || !stat.isFile()) { inspect.push(entry.path); continue; } current = read(this.root, entry.path, { bytes: 2 * LIMIT }); }
@@ -167,7 +202,12 @@ class Writer {
         restored.push(entry.path);
       } catch { inspect.push(entry.path); }
     }
-    for (const directory of [...this.#created].reverse()) { try { rmdirSync(directory); } catch { /* not empty: something else lives there */ } }
+    const sameRoot = this.#sameRoot();
+    for (const directory of [...this.#created].reverse()) {
+      // Only a folder still at its canonical place in the same repository folder is removed; any other is left and named.
+      try { if (!sameRoot || realpathSync(directory) !== directory) { inspect.push(`${relative(this.root, directory).split(sep).join('/')}/`); continue; } } catch { continue; }
+      try { rmdirSync(directory); } catch { /* not empty: something else lives there */ }
+    }
     return { restored, inspect };
   }
 }
@@ -196,6 +236,8 @@ function removeEmptiedDirectories(root: string, removed: readonly string[]): str
     const target = join(root, directory);
     const stat = lstatSync(target, { throwIfNoEntry: false });
     if (!stat?.isDirectory() || stat.isSymbolicLink()) continue;
+    // Never through a symlinked ancestor: the canonical path must be the path itself.
+    try { if (realpathSync(target) !== target) continue; } catch { continue; }
     try { rmdirSync(target); removedDirectories.push(directory); } catch { /* not empty, or not ours to remove */ }
   }
   return removedDirectories;
@@ -221,7 +263,8 @@ export async function applyPackInstall(repository: string, pack: PreviewPack, pl
   if (plan.digest !== planDigest) throw new PlanRefusal(`The plan changed since it was reviewed (now ${plan.digest}). Review the new plan; nothing was written.`);
   if (plan.blocked.length) throw new PlanRefusal(`The plan is blocked; nothing was written: ${plan.blocked.join('; ')}`);
   const work = steps(plan);
-  if (!work.length) return { repository: root, action, pack: plan.pack, planDigest: plan.digest, approvals: [], status: 'applied', written: [] };
+  // Nothing to write is not a verified installation: no approval, write or audit happened.
+  if (!work.length) return { repository: root, action, pack: plan.pack, planDigest: plan.digest, approvals: [], status: 'unchanged', written: [] };
   const identity = options.apmIdentity ?? apmExecutableIdentity;
   // Resolved inside the approval context, so the gate's rebuild re-hashes it: a swapped binary is a changed context.
   let apm = '';
@@ -256,8 +299,12 @@ export async function applyPackInstall(repository: string, pack: PreviewPack, pl
       writer.apply(step, current);
     }
   } catch (error) { throw failed(`Applying the plan failed (${error instanceof Error ? error.message : 'unknown error'}).`, writer, evidence); }
+  // A path that can no longer be read safely counts as not matching, so it goes through restoration too.
+  const holdsPlannedBytes = (step: Step, budget: { bytes: number }): boolean => {
+    try { const text = read(root, step.path, budget); return (text === undefined ? undefined : sha(text)) === step.afterSha256; } catch { return false; }
+  };
   const verify = { bytes: 64 * LIMIT };
-  const mismatched = work.filter((step) => { const text = read(root, step.path, verify); return (text === undefined ? undefined : sha(text)) !== step.afterSha256; });
+  const mismatched = work.filter((step) => !holdsPlannedBytes(step, verify));
   if (mismatched.length) throw failed(`Written files do not match the plan: ${mismatched.map((step) => step.path).join(', ')}.`, writer, evidence);
   evidence.write({ phase: 'auditing' });
   let audit: Awaited<ReturnType<NonNullable<ApplyOptions['audit']>>>;
@@ -266,7 +313,7 @@ export async function applyPackInstall(repository: string, pack: PreviewPack, pl
   if (!audit.passed) throw failed(`The native audit of the written files failed (exit ${audit.status ?? 'unknown'}, output SHA-256 ${audit.outputSha256}).`, writer, evidence);
   // ADR 0018 §8: the audit is bound to the deployed hashes, rechecked after it ran.
   const after = { bytes: 64 * LIMIT };
-  const drifted = work.filter((step) => { const text = read(root, step.path, after); return (text === undefined ? undefined : sha(text)) !== step.afterSha256; });
+  const drifted = work.filter((step) => !holdsPlannedBytes(step, after));
   if (drifted.length) {
     evidence.write({ phase: 'needs-inspection', error: 'Files changed during the audit.', inspect: drifted.map((step) => step.path) });
     throw new Error(`Files changed while the audit ran, so the audit does not describe them: ${drifted.map((step) => step.path).join(', ')}. Not reported as installed; nothing was restored. Evidence: ${evidence.path}`);

@@ -195,7 +195,15 @@ open. See [APM workflows](APM-WORKFLOWS.md).
 - [#140](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/140): remaining
   orchestration UX acceptance, source-linked evidence and desktop validation.
 - [#142](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/142): full APM
-  select/preview/approve/install/audit/update/removal workflow.
+  select/preview/approve/install/audit/update/removal workflow. An audit of every acceptance
+  criterion on 2026-12-13, with Codex and Antigravity as outside reviewers, found and fixed
+  gaps: the audit now runs sandboxed without a repository policy, the review shows exact
+  contents and diffs, a no-op apply reports `unchanged`, restoration never goes through a
+  symlink, and the sidebar shows drift against the lock and the last passing audit. A real
+  plan, apply and audit with APM 0.40.0 and bubblewrap passed in a WSL scratch repository
+  ([evidence](validation/2026-12-13-issue-142-audit.md)). Remaining: Obsidian source
+  backlinks (criterion 7, with #141), planner use of packs (needs the ADR 0019 decision),
+  presets, and the new rows in a live VS Code window.
 - [#141](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/141):
   on-demand note-text search added (no retained index). Remaining: native
   navigation validation on a real install, and reviewed note-template/write

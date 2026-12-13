@@ -94,8 +94,10 @@ async function setup(withStart: boolean, beforeActivate?: (repository: string) =
 }
 /** The bundled-CLI arguments a launched task runs (decoded from the bootstrap payload). */
 function cliArgs(task: any): string[] { return (JSON.parse(Buffer.from(task.execution.args.at(-1), 'base64url').toString('utf8')) as { args: string[] }).args.slice(1); }
-function installPlan(repository: string, pack: 'github-expert-engineer-pack' | 'typescript-distinguished-engineer-pack', digest: string, blocked: string[] = [], action: InstallPlan['action'] = 'add'): InstallPlan {
-  return { repository: realpathSync(repository), targets: ['codex'], apmVersion: '0.40.0', action, name: pack, pack: reference(pack), packs: [reference(pack)], metadata: [{ path: 'apm.yml', operation: 'add', afterSha256: 'a'.repeat(64), after: 'name: repository\n' }], projections: [{ path: '.agents/skills/x/SKILL.md', operation: 'add', afterSha256: 'b'.repeat(64), after: '# x\n' }], blocked, audit: { status: 0, outputSha256: 'c'.repeat(64) }, digest, scope: 'staged-install-plan' };
+/** A saved plan whose digest is real (the store rejects any other); `label` keeps otherwise identical plans distinct. */
+function installPlan(repository: string, pack: 'github-expert-engineer-pack' | 'typescript-distinguished-engineer-pack', label: string, blocked: string[] = [], action: InstallPlan['action'] = 'add'): InstallPlan {
+  const content = { repository: realpathSync(repository), targets: ['codex'], apmVersion: '0.40.0', action, name: pack, pack: reference(pack), packs: [reference(pack)], metadata: [{ path: 'apm.yml', operation: 'add', afterSha256: 'a'.repeat(64), after: 'name: repository\n' }], projections: [{ path: '.agents/skills/x/SKILL.md', operation: 'add', afterSha256: 'b'.repeat(64), after: '# x\n' }], blocked, audit: { status: 0, outputSha256: createHash('sha256').update(label).digest('hex') }, scope: 'staged-install-plan' } as Omit<InstallPlan, 'digest'>;
+  return { ...content, digest: createHash('sha256').update(JSON.stringify(content)).digest('hex') };
 }
 function rows() { return host.trees.get('codeConductor.runs').getChildren().map((item: any) => item.node); }
 function overview() { return host.trees.get('codeConductor.overview').getChildren().map((item: any) => item.node); }
@@ -214,16 +216,17 @@ describe('extension task, evidence and knowledge events', () => {
     const repository = run.task.repository;
     savePlan(installPlan(repository, 'github-expert-engineer-pack', '1'.repeat(64)));
     vi.setSystemTime(new Date('2026-10-28T01:05:00Z'));
-    host.picks = [(items: any[]) => { savePlan(installPlan(repository, 'github-expert-engineer-pack', '2'.repeat(64))); return items.find((item) => item.pack === 'github-expert-engineer-pack'); }];
+    const second = installPlan(repository, 'github-expert-engineer-pack', '2'.repeat(64));
+    host.picks = [(items: any[]) => { savePlan(second); return items.find((item) => item.pack === 'github-expert-engineer-pack'); }];
     await host.commands.get('codeConductor.planPackInstall')!();
     expect(host.tasks).toHaveLength(1);
     expect(cliArgs(host.tasks[0])).toEqual(['apm-install', '--plan', '--pack', 'github-expert-engineer-pack', '--repo', repository]);
     const review = host.opened.at(-1);
     expect(review.scheme).toBe('code-conductor-plan');
-    expect(review.path).toBe(`/${'2'.repeat(64)}.md`);
+    expect(review.path).toBe(`/${second.digest}.md`);
     const text = host.documents.get(review.toString()).getText();
     expect(text).toContain('# APM install plan');
-    expect(text).toContain('2'.repeat(64));
+    expect(text).toContain(second.digest);
     expect(text).toContain('It is not approved yet');
   });
   it.skipIf(process.platform !== 'linux')('opens no review when the finished plan task saved no new plan', async () => {
@@ -237,8 +240,8 @@ describe('extension task, evidence and knowledge events', () => {
   });
   it.skipIf(process.platform !== 'linux')('applies a saved plan in a terminal task only after its review and an explicit Continue', async () => {
     const { run } = await setup(false);
-    const repository = run.task.repository; const digest = '3'.repeat(64);
-    savePlan(installPlan(repository, 'typescript-distinguished-engineer-pack', digest));
+    const repository = run.task.repository; const { digest } = installPlan(repository, 'typescript-distinguished-engineer-pack', '3'.repeat(64));
+    savePlan(installPlan(repository, 'typescript-distinguished-engineer-pack', '3'.repeat(64)));
     const vscode = await import('vscode');
     const warn = vi.mocked(vscode.window.showWarningMessage);
     host.picks = ['first']; warn.mockResolvedValueOnce(undefined as any);
@@ -287,12 +290,12 @@ describe('extension task, evidence and knowledge events', () => {
     expect(descriptions[0]).toBe(`declared ${'b'.repeat(12)} → reviewed ${REVIEWED_PACK_PINS['typescript-distinguished-engineer-pack'].slice(0, 12)}`);
     writeFileSync(join(repository, 'apm.yml'), manifest(reference('github-expert-engineer-pack')));
     vi.setSystemTime(new Date('2026-10-28T01:05:00Z'));
-    const digest = '6'.repeat(64);
+    const removal = installPlan(repository, 'github-expert-engineer-pack', '6'.repeat(64), [], 'remove'); const { digest } = removal;
     host.picks = [(items: any[]) => {
       offered = items.map((item) => item.label);
       // The finished task saved an add plan and the removal plan; only the removal is this run's.
       savePlan(installPlan(repository, 'github-expert-engineer-pack', '7'.repeat(64)));
-      savePlan(installPlan(repository, 'github-expert-engineer-pack', digest, [], 'remove'));
+      savePlan(removal);
       return items.find((item) => item.label === 'Remove github-expert-engineer-pack');
     }];
     await host.commands.get('codeConductor.planPackInstall')!();
@@ -362,7 +365,8 @@ describe('extension task, evidence and knowledge events', () => {
   it.skipIf(process.platform !== 'linux')('offers pack preview, planning and applying in a trusted WSL workspace', async () => {
     const { run, state } = await setup(false); host.remoteName = 'wsl'; apmFound(state);
     const repository = run.task.repository;
-    savePlan(installPlan(repository, 'typescript-distinguished-engineer-pack', '5'.repeat(64)));
+    const saved = installPlan(repository, 'typescript-distinguished-engineer-pack', '5'.repeat(64));
+    savePlan(saved);
     await host.commands.get('codeConductor.refreshRuns')!();
     const shown = labels(host.trees.get('codeConductor.workstation').getChildren().map((item: any) => item.node));
     expect(shown).toEqual(expect.arrayContaining(['Plan pack install', 'Apply a saved plan']));
@@ -376,7 +380,7 @@ describe('extension task, evidence and knowledge events', () => {
     host.picks = ['first']; vi.mocked(vscode.window.showWarningMessage).mockResolvedValueOnce('Continue in terminal' as any);
     await host.commands.get('codeConductor.applyPackInstall')!();
     expect(host.tasks).toHaveLength(3);
-    expect(cliArgs(host.tasks[2]).slice(0, 3)).toEqual(['apm-install', '--apply', '5'.repeat(64)]);
+    expect(cliArgs(host.tasks[2]).slice(0, 3)).toEqual(['apm-install', '--apply', saved.digest]);
   });
 
   it.skipIf(process.platform !== 'linux')('connects without scanning, falls back to the editor, and disconnects without deleting notes', async () => {
@@ -572,10 +576,26 @@ describe('extension task, evidence and knowledge events', () => {
     const packs = groups.find((node: any) => node.label === 'Packs').children;
     const audit = packs.find((node: any) => node.label === 'Audit');
     const preview = packs.find((node: any) => node.label === 'Pack projection preview unavailable');
-    expect(audit).toMatchObject({ description: 'unavailable · APM CLI not discovered' });
+    // No passing audit is on record for this repository, and none is implied by a lock with matching pins.
+    expect(audit).toMatchObject({ description: 'no current passing audit · APM CLI not discovered' });
+    expect(audit.tooltip).toContain('has no passing audit on record that still applies to this repository');
     expect(audit.command).toBeUndefined();
     expect(preview).toBeDefined();
     expect(preview.command).toBeUndefined();
+    expect(packs.find((node: any) => node.label === 'example-pack')).toMatchObject({ description: `locked · ${'a'.repeat(12)} · no recorded hashes`, icon: 'package' });
+    // With hashes in the lock, a hand-edited deployed file shows on the pack row; this is a content comparison, not an audit.
+    const deployed = '.codex/agents/example.md';
+    mkdirSync(join(run.task.repository, '.codex/agents'), { recursive: true });
+    writeFileSync(join(run.task.repository, deployed), 'edited by hand\n');
+    writeFileSync(join(run.task.repository, 'apm.lock.yaml'), `${readFileSync(join(run.task.repository, 'apm.lock.yaml'), 'utf8')}  deployed_file_hashes:\n    ${deployed}: sha256:${createHash('sha256').update('as deployed\n').digest('hex')}\n`);
+    await host.commands.get('codeConductor.refreshRuns')!();
+    const drifted = host.trees.get('codeConductor.workstation').getChildren().map((item: any) => item.node).find((node: any) => node.label === 'Packs').children.find((node: any) => node.label === 'example-pack');
+    expect(drifted).toMatchObject({ description: `locked · ${'a'.repeat(12)} · 1 file(s) differ from the lock`, icon: 'warning' });
+    expect(drifted.tooltip).toContain('1 changed, 0 missing, 0 unsafe or unreadable');
+    expect(drifted.tooltip).toContain('A content comparison, not an audit.');
+    writeFileSync(join(run.task.repository, deployed), 'as deployed\n');
+    await host.commands.get('codeConductor.refreshRuns')!();
+    expect(host.trees.get('codeConductor.workstation').getChildren().map((item: any) => item.node).find((node: any) => node.label === 'Packs').children.find((node: any) => node.label === 'example-pack').description).toBe(`locked · ${'a'.repeat(12)} · files match the lock`);
   });
   it('shows which failed prerequisite blocks a downstream assignment', async () => {
     const { run, runPath } = await setup(false);

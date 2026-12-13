@@ -21,6 +21,9 @@ describe('ccon doctor: APM lock file', () => {
     const run = spawnSync(process.execPath, [resolve('packages/cli/dist/index.js'), 'doctor', repo], { encoding: 'utf8', timeout: 60_000, env });
     expect(run.stdout).toContain('OK apm-lock: apm.lock.yaml is present; its integrity is not checked here (run `ccon apm-audit .`)');
     expect(run.stdout).not.toMatch(/^OK apm-lock$/m);
+    // The malformed lock must not stop Doctor: the native inventory after it still reports.
+    expect(run.stderr).not.toMatch(/YAMLParseError|at parse/);
+    expect(run.stdout).toContain('INFO native-inventory: project agents=0');
   });
 
   it.skipIf(process.platform === 'win32')('does not call a folder named apm.lock.yaml a lock file (#139)', () => {

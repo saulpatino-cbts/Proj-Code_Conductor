@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -95,13 +95,18 @@ describe.skipIf(process.platform !== 'linux')('applyPackInstall', () => {
     untouched(repo, ignore);
     expect(existsSync(evidence)).toBe(false);
   });
-  it('applies nothing and asks nothing for a plan with no changes', async () => {
-    const { repo, plan, options } = setup();
+  it('applies nothing and asks nothing for a plan with no changes, and never reports it as applied', async () => {
+    const { repo, plan, options, ignore, evidence } = setup();
     plan.metadata = plan.metadata.map((change) => ({ ...change, operation: 'unchanged' as const }));
     plan.projections = plan.projections.map((change) => ({ ...change, operation: 'unchanged' as const }));
     const decide = vi.fn(approve.decide);
-    expect(await applyPackInstall(repo, pack, DIGEST, options({ approver: { decide } }))).toMatchObject({ status: 'applied', written: [], approvals: [] });
+    const audit = vi.fn(passing);
+    // Nothing was approved, written or audited, so this must not read as a verified install.
+    expect(await applyPackInstall(repo, pack, DIGEST, options({ approver: { decide }, audit }))).toMatchObject({ status: 'unchanged', written: [], approvals: [] });
     expect(decide).not.toHaveBeenCalled();
+    expect(audit).not.toHaveBeenCalled();
+    untouched(repo, ignore);
+    expect(existsSync(evidence)).toBe(false);
   });
   it.each([['no interactive approver', undefined, 'missing'], ['a denial', deny, 'denied']])('writes nothing after %s', async (_name, approver, status) => {
     const { repo, ignore, options, evidence } = setup();
@@ -207,6 +212,82 @@ describe.skipIf(process.platform !== 'linux')('applyPackInstall', () => {
     expect(readdirSync(outside)).toEqual([]);
     expect(readFileSync(join(repo, '.gitignore'), 'utf8')).toBe(ignore);
     expect(existsSync(join(repo, 'apm.lock.yaml'))).toBe(false);
+  });
+  it('treats a written file that can no longer be read after the audit as changed, not as an unhandled error', async () => {
+    const { repo, options, evidence } = setup();
+    const outside = join(temporary('cc-apply-outside-'), 'target');
+    writeFileSync(outside, 'MIT\n');
+    // The same bytes behind a symlink: a reader that followed it would wrongly call this file unchanged.
+    const audit = async (root: string) => { rmSync(join(root, license)); symlinkSync(outside, join(root, license)); return passing(); };
+    await expect(applyPackInstall(repo, pack, DIGEST, options({ approver: approve, audit }))).rejects.toThrow(/changed while the audit ran[\s\S]*Not reported as installed/);
+    expect(record(evidence).value).toMatchObject({ phase: 'needs-inspection', inspect: [license] });
+    expect(readFileSync(outside, 'utf8')).toBe('MIT\n');
+  });
+  it('never restores or removes through an ancestor swapped for a symlink before restoration', async () => {
+    const { repo, options, evidence } = setup();
+    const outside = temporary('cc-apply-outside-');
+    // The audit moves the written folder outside the repository and leaves a symlink to it in its place.
+    const audit = async (root: string) => {
+      renameSync(join(root, '.agents'), join(outside, 'moved'));
+      symlinkSync(join(outside, 'moved'), join(root, '.agents'));
+      return { passed: false, status: 1, outputSha256: 'd'.repeat(64) };
+    };
+    await expect(applyPackInstall(repo, pack, DIGEST, options({ approver: approve, audit }))).rejects.toThrow(/audit of the written files failed[\s\S]*left as they are/);
+    // The files outside still hold exactly what was written: restoration did not delete through the link.
+    expect(readFileSync(join(outside, 'moved/skills/testing/LICENSE'), 'utf8')).toBe('MIT\n');
+    expect(readFileSync(join(outside, 'moved/skills/testing/SKILL.md'), 'utf8')).toBe('# Skill\r\n');
+    const value = record(evidence).value as { phase: string; inspect: string[] };
+    expect(value.phase).toBe('needs-inspection');
+    // Both written files, and every folder this attempt created behind the swapped link, are named for inspection.
+    expect(value.inspect.sort()).toEqual([license, skill, '.agents/', '.agents/skills/', '.agents/skills/testing/'].sort());
+  });
+  it('never removes a created folder through a swapped ancestor, even once it is empty', async () => {
+    const { repo, options, evidence } = setup();
+    const outside = temporary('cc-apply-outside-');
+    const audit = async (root: string) => {
+      renameSync(join(root, '.agents'), join(outside, 'moved'));
+      symlinkSync(join(outside, 'moved'), join(root, '.agents'));
+      // Emptied, so a removal that followed the link would succeed outside the repository.
+      rmSync(join(outside, 'moved/skills/testing/LICENSE')); rmSync(join(outside, 'moved/skills/testing/SKILL.md'));
+      return { passed: false, status: 1, outputSha256: 'd'.repeat(64) };
+    };
+    await expect(applyPackInstall(repo, pack, DIGEST, options({ approver: approve, audit }))).rejects.toThrow(/left as they are/);
+    expect(statSync(join(outside, 'moved/skills/testing')).isDirectory()).toBe(true);
+    expect(statSync(join(outside, 'moved/skills')).isDirectory()).toBe(true);
+    expect((record(evidence).value as { inspect: string[] }).inspect).toEqual(expect.arrayContaining(['.agents/skills/testing/']));
+  });
+  it('restores nothing through a repository root swapped for a symlink', async () => {
+    const { repo, options, evidence } = setup();
+    const moved = `${repo}-moved`; roots.push(moved);
+    const copy = temporary('cc-apply-copy-');
+    // The root is moved away and replaced by a link to a copy holding exactly the written files.
+    const audit = async (root: string) => {
+      renameSync(root, moved);
+      cpSync(moved, copy, { recursive: true });
+      symlinkSync(copy, root);
+      return { passed: false, status: 1, outputSha256: 'd'.repeat(64) };
+    };
+    await expect(applyPackInstall(repo, pack, DIGEST, options({ approver: approve, audit }))).rejects.toThrow(/left as they are/);
+    // A restore through the link would have deleted these from the copy.
+    expect(readFileSync(join(copy, 'apm.yml'), 'utf8')).toBe('name: repo\n');
+    expect(readFileSync(join(copy, license), 'utf8')).toBe('MIT\n');
+    expect((record(evidence).value as { phase: string }).phase).toBe('needs-inspection');
+  });
+
+  it('restores nothing into a different checkout later put at the same path', async () => {
+    const { repo, options, evidence } = setup();
+    const moved = `${repo}-moved`; roots.push(moved);
+    // The repository is moved away and a real copy holding exactly the written files takes its path.
+    const audit = async (root: string) => {
+      renameSync(root, moved);
+      cpSync(moved, root, { recursive: true });
+      return { passed: false, status: 1, outputSha256: 'd'.repeat(64) };
+    };
+    await expect(applyPackInstall(repo, pack, DIGEST, options({ approver: approve, audit }))).rejects.toThrow(/left as they are/);
+    // A restore by path alone would have deleted these from the other checkout.
+    expect(readFileSync(join(repo, 'apm.yml'), 'utf8')).toBe('name: repo\n');
+    expect(readFileSync(join(repo, license), 'utf8')).toBe('MIT\n');
+    expect((record(evidence).value as { phase: string }).phase).toBe('needs-inspection');
   });
 
   describe('removal plans', () => {

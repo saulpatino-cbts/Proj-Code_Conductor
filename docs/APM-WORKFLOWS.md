@@ -9,11 +9,20 @@ version is 0.40.0, coordinated with Agent Packs (ADR 0015 / D-077) and named onc
 - **Inspect Pack Provenance:** local metadata only, with source-file SHA-256 hashes.
   A supported reference names the reviewed `hybridcloudworks/Proj-AgentPacks`
   distribution mirror and a full commit. The source remains
-  `saulpatinojr/Proj-Agent_Packs`.
+  `saulpatinojr/Proj-Agent_Packs`. It also compares each pack's deployed files with
+  the hashes in the lock's `deployed_file_hashes` (never through a symlink; bounded
+  to 1,000 files and 64 MiB), lists changed, missing and unsafe files with how to
+  remediate, and names the newest passing audit an apply recorded for this
+  repository and whether its files changed since. A content comparison, not an audit.
 - **Audit Packs:** explicitly starts `ccon apm-audit .` in the selected trusted
-  workspace. The CLI checks the version, then calls the existing bounded native
-  audit. Failures remain failures; partial output and timeout diagnostics stay in
-  the terminal. This command installs nothing and grants no runtime authority.
+  workspace. The CLI checks the version. On local Linux or WSL with bubblewrap it
+  then runs the audit an apply uses: the reviewed pack policy, the repository
+  mounted read-only, output sanitized and bounded, and `PASSED` or `FAILED` with the
+  output's SHA-256. A repository needs no `apm-policy.yml` for this. Without
+  bubblewrap, it runs the native audit with the repository's own `apm-policy.yml`
+  and says it is unsandboxed; with no such file it reports `ERROR apm.policy` and
+  starts nothing. Failures remain failures; partial output and timeout diagnostics
+  stay in the terminal. This command installs nothing and grants no runtime authority.
 - **Preview Pack Projections:** select one or both reviewed public TypeScript/
   GitHub engineer packs and compare staged Codex projections. Requires trusted
   local Linux or a WSL workspace, APM 0.40.0 and bubblewrap. Downloads occur only on request; the
@@ -25,7 +34,10 @@ version is 0.40.0, coordinated with Agent Packs (ADR 0015 / D-077) and named onc
   (while such a pack exists, only that pack can be changed). A task runs
   `ccon apm-install --plan [--update|--remove]` (below); when it finishes, the saved
   plan opens as a read-only review naming the action and listing every file, the
-  metadata after applying and the digest. A manifest no plan can reproduce is
+  exact content of each projection it adds, a line diff for each one it replaces
+  (the full before and after when a file is too large to diff), the metadata after
+  applying and the digest. A saved plan whose content no longer matches its digest
+  is not listed or opened. A manifest no plan can reproduce is
   explained instead, and nothing starts.
   Offered under **Packs** in every trusted local Linux workspace, including one with
   no APM files yet. The repository is unchanged.
@@ -39,7 +51,10 @@ Windows or macOS without WSL are refused, and the tree says why.
   opens, a blocked plan stops there, and an applicable one asks you to continue in a
   terminal. That task runs `ccon apm-install --apply <digest>` with the plan's action, which recomputes the
   plan and asks you in that terminal to type a confirmation code. Continuing in
-  VS Code is not approval, and VS Code never answers the prompt.
+  VS Code is not approval, and VS Code never answers the prompt. When the
+  repository already holds exactly what the plan would write, apply says
+  "Nothing to write", asks nothing and writes no evidence; it is not reported as
+  an installation, and `ccon apm-audit .` audits the repository as it is.
 
 CLI equivalent:
 
@@ -357,7 +372,9 @@ Inventory states mean only:
 
 A locked entry is not an audit pass, authentication, trust or permission to run
 providers, hooks or MCP servers. Recorded projection paths are inventory; they
-are not a proposed installation diff. Static inventory audit state is unknown.
+are not a proposed installation diff. The inventory reads no audit state from the
+lock: the only audit it names is the newest passing one an apply recorded in the
+owner-private evidence for this repository, with whether its files changed since.
 
 Reads are limited to 1 MiB per metadata file and 1,000 dependencies/projection
 paths per list. Symlinked metadata, malformed shapes, unsupported lock formats,

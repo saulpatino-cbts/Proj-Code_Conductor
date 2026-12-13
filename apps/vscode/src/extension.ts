@@ -4,7 +4,7 @@ import { orchestratorStatusText } from './orchestrator-status.js';
 import { assignmentProgress, displayedDecision, nextProgressExpiry, progressEvents, type ProgressEvent } from './run-monitor.js';
 import { KnowledgeIndexCache, indexVault, obsidianOpenUri, relatedKnowledgeNotes, resolveKnowledgeNote, resolveKnowledgeRelation, searchKnowledgeText, validateConnection, type KnowledgeRelation, type VaultConnection } from './knowledge.js';
 import { relative, resolve } from 'node:path';
-import { packInventory, packInventoryText } from './pack-inventory.js';
+import { compareFiles, driftBudget, driftCount, lastVerifiedInstall, packInventory, packInventoryText, projectionDrift, type VerifiedInstall } from './pack-inventory.js';
 import { sameRepository } from './run-scope.js';
 import { stringify } from 'yaml';
 import { TaskLifecycle } from './task-lifecycle.js';
@@ -378,7 +378,7 @@ function packNodes(root: string, discovery?: LocalDiscovery): Node[] {
   const inspect: vscode.Command = { command: 'codeConductor.inspectPacks', title: 'Inspect pack provenance' };
   const orchestrator: Node = { label: 'Orchestrator status', description: 'read-only · proposal/review pending', tooltip: 'Inspect local pack evidence and interview proposal hashes. Review, accepted baseline, artifact application and runtime use remain separately gated or unknown.', icon: 'checklist', command: { command: 'codeConductor.inspectOrchestrator', title: 'Inspect orchestrator status' } };
   const catalogActions: Node[] = [
-    { label: 'Discover public pack catalog', description: 'on demand · read-only', tooltip: 'Explicitly fetch bounded public catalog metadata from the canonical mirror. Results are untrusted candidates, not an integrity, audit, trust or runtime-eligibility claim. No package is installed.', icon: 'search', command: { command: 'codeConductor.discoverPacks', title: 'Discover APM pack catalog' } },
+    { label: 'Discover public pack catalog', description: 'on demand · read-only', tooltip: 'Explicitly fetch bounded public catalog metadata from the canonical mirror. Results are untrusted candidates, not an integrity, audit, trust or runtime-eligibility claim. No package is installed. Only the reviewed packs this version pins can be planned and installed; another catalog result is a candidate for review, not an install choice.', icon: 'search', command: { command: 'codeConductor.discoverPacks', title: 'Discover APM pack catalog' } },
     { label: 'Validate catalog selection', description: 'on demand · metadata only', tooltip: 'Paste a compound version ID from catalog output. The CLI refetches canonical membership and validates package metadata. Validation does not install a package or establish runtime eligibility.', icon: 'verified', command: { command: 'codeConductor.validatePackSelection', title: 'Validate APM catalog selection' } },
   ];
   const apmAvailability = discovery?.commands.apm === true
@@ -393,6 +393,19 @@ function packNodes(root: string, discovery?: LocalDiscovery): Node[] {
         : !auditAvailable ? 'APM CLI unavailable or not discovered' : undefined;
   const installActions = packInstallNodes(root, previewUnavailable);
   if (!inventory.manifestSha256 && !inventory.lockSha256 && !inventory.diagnostics.length) return [{ label: 'No APM packaging', description: 'optional', tooltip: 'Basic handoffs work without APM. Click for packaging requirements.', icon: 'package', command: inspect }, ...catalogActions, ...installActions, orchestrator];
+  // Evidence records name the canonical repository path.
+  let verified: VerifiedInstall | undefined;
+  try { verified = lastVerifiedInstall(realpathSync(root)); } catch { verified = undefined; }
+  // One allowance for every comparison in this refresh, however many packs the lock declares.
+  const budget = driftBudget();
+  const sinceDrift = verified ? compareFiles(root, verified.files, budget) : undefined;
+  const since = sinceDrift ? driftCount(sinceDrift) : 0;
+  const unchecked = Boolean(sinceDrift?.limited) && !since;
+  const day = verified ? printable(verified.at.slice(0, 10), 10, false) : '';
+  const verifiedText = !verified ? 'no current passing audit' : since ? `last passed ${day} · ${since} file(s) changed since` : unchecked ? `last passed ${day} · not all files compared` : `last passed ${day} · files unchanged`;
+  const verifiedTooltip = !verified
+    ? 'Architect Code Conductor has no passing audit on record that still applies to this repository: an apply records one when its audit passes, and a later apply left for inspection voids it. Audit results shown in the terminal are not recorded.'
+    : `The native audit passed at ${printable(verified.at, 40, false)}, after applying plan ${verified.planDigest.slice(0, 12)} (${printable(verified.action, 20, false)} ${printable(verified.pack, 120, false)}). ${since ? `${since} of the files that apply changed differ since, so it no longer describes them.` : unchecked ? 'The check limit was reached before every file that apply changed was compared.' : 'The files that apply changed are unchanged since.'}`;
   let ownSkills: number | undefined;
   try {
     const parent = lstatSync(join(root, '.apm'), { throwIfNoEntry: false });
@@ -407,11 +420,22 @@ function packNodes(root: string, discovery?: LocalDiscovery): Node[] {
     orchestrator,
     ...catalogActions,
     { label: 'Own skills', description: ownSkills === undefined ? 'unavailable' : String(ownSkills), tooltip: 'Repository-authored skill directories; not an audit or trust claim.', icon: 'extensions', command: inspect },
-    ...inventory.packs.map((pack): Node => ({ label: printable(pack.name, 80, false), description: `${pack.state} · ${pack.commit?.slice(0, 12) ?? 'no locked commit'}`, tooltip: `Declared: ${printable(pack.reference, 300, false)}. Lock association only; audit unknown.`, icon: pack.state === 'mismatch' || pack.state === 'unsupported' ? 'warning' : 'package', command: inspect })),
+    ...inventory.packs.map((pack): Node => {
+      const drift = projectionDrift(root, pack, budget);
+      const differing = drift ? driftCount(drift) : 0;
+      // Never "match" for files that were not compared: past the check limit, or listed without a hash.
+      const partial = drift ? [drift.limited ? 'check limit reached' : '', drift.unhashed ? `${drift.unhashed} without a hash` : ''].filter(Boolean).join(', ') : '';
+      const files = !drift ? 'no recorded hashes' : differing ? `${differing} file(s) differ from the lock` : partial ? `${drift.checked} checked match the lock (${partial})` : 'files match the lock';
+      return {
+        label: printable(pack.name, 80, false), description: `${pack.state} · ${pack.commit?.slice(0, 12) ?? 'no locked commit'} · ${files}`,
+        tooltip: `Declared: ${printable(pack.reference, 300, false)}. ${!drift ? 'The lock records no file hashes for this pack.' : differing ? `${drift.changed.length} changed, ${drift.missing.length} missing, ${drift.unreadable.length} unsafe or unreadable. Click for the list and how to restore them.` : partial ? `The ${drift.checked} files checked hold the bytes the lock records; ${partial}, so not every deployed file was compared.` : `All ${drift.checked} deployed files hold the bytes the lock records.`} A content comparison, not an audit.`,
+        icon: pack.state === 'mismatch' || pack.state === 'unsupported' || differing ? 'warning' : 'package', command: inspect,
+      };
+    }),
     { label: 'Targets', description: inventory.targets.map((target) => printable(target, 40)).join(', ') || 'none', icon: 'symbol-array', command: openFile(root, 'apm.yml', 'Open apm.yml') },
     { label: previewUnavailable ? 'Pack projection preview unavailable' : 'Preview pack projections', description: previewUnavailable ?? 'optional · Codex · local Linux or WSL', tooltip: previewUnavailable ? `${previewUnavailable}. No APM process was started.` : `Select reviewed public packs and compare their staged Codex projections. ${apmAvailability} Preview requires bubblewrap; downloads happen only on request. Repository files are unchanged; installation is separate.`, icon: previewUnavailable ? 'info' : 'diff', ...(previewUnavailable ? {} : { command: { command: 'codeConductor.previewPacks', title: 'Preview pack projections' } }) },
     ...installActions,
-    { label: 'Audit', description: auditAvailable ? 'unknown · run explicitly' : 'unavailable · APM CLI not discovered', tooltip: `${apmAvailability} ${auditAvailable ? 'Run the bounded APM audit explicitly in a terminal. Audit does not install packs or authorize providers.' : 'No audit action is offered until discovery finds the optional APM CLI.'}`, icon: auditAvailable ? 'shield' : 'info', ...(auditAvailable ? { command: { command: 'codeConductor.auditPacks', title: 'Audit packs' } } : {}) },
+    { label: 'Audit', description: `${verifiedText} · ${auditAvailable ? 'run explicitly' : 'APM CLI not discovered'}`, tooltip: `${verifiedTooltip} ${apmAvailability} ${auditAvailable ? 'Run the bounded APM audit explicitly in a terminal. Audit does not install packs or authorize providers.' : 'No audit action is offered until discovery finds the optional APM CLI.'}`, icon: auditAvailable ? 'shield' : 'info', ...(auditAvailable ? { command: { command: 'codeConductor.auditPacks', title: 'Audit packs' } } : {}) },
     ...inventory.diagnostics.map((message): Node => ({ label: 'APM metadata needs attention', tooltip: printable(message, 500, false), icon: 'warning', command: inspect })),
     { label: 'Pack provenance', description: 'read-only', icon: 'info', command: inspect },
   ];
@@ -1257,6 +1281,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     if (!picked || !sameRepository(root(), r)) return;
     const { plan } = picked;
     await openPlanReview(r, plan.digest);
+    // The review shown must be this plan: if the saved file changed or went away after the picker, stop here.
+    const shown = readSavedPlan(plan.digest);
+    if (!shown || shown.plan.repository !== plan.repository) { await vscode.window.showWarningMessage('This saved plan changed or was removed after you chose it, so its review cannot be shown. Plan again.'); return; }
     const pack = isReviewedPack(plan.name) ? plan.name : undefined;
     if (plan.blocked || !pack) { await vscode.window.showWarningMessage(plan.blocked ? 'This plan is blocked by conflicting files and cannot be applied. Resolve them, then plan again.' : 'This plan is not for a reviewed pack and cannot be applied.'); return; }
     const choice = await vscode.window.showWarningMessage(`Apply plan ${plan.digest.slice(0, 12)}: ${ACTION_VERB[plan.action].toLowerCase()} ${pack}?`, {
