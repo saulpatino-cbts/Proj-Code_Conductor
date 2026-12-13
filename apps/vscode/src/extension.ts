@@ -1207,7 +1207,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.doctor', async () => { const r = root(); if (r) await runCli(context, r, ['doctor', '.'], 'Architect Code Conductor Doctor'); }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.validate', async () => { const r = root(); if (r) await runCli(context, r, ['workspace-validate', '.'], 'Architect Code Conductor Validate'); }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.plan', async () => {
-    const r = root(); if (!r) return; const objective = await vscode.window.showInputBox({ prompt: 'What should the run do? One sentence; name the files.', placeHolder: 'Add a test for subtract() in math.test.js; do not change math.js', ignoreFocusOut: true }); if (!objective) return;
+    const r = root(); if (!r) return; const objective = (await vscode.window.showInputBox({ prompt: 'What should the run do? One sentence; name the files.', placeHolder: 'Add a test for subtract() in math.test.js; do not change math.js', ignoreFocusOut: true, validateInput: (value) => value.trim() ? undefined : 'Describe the task in words; spaces alone are not a task.' }))?.trim(); if (!objective) return;
     const risk = await vscode.window.showQuickPick([
       { label: 'R1', description: 'normal change: builder, reviewer, gates' },
       { label: 'R0', description: 'trivial: builder and gates' },

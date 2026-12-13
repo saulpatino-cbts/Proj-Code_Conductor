@@ -193,10 +193,13 @@ export function planTask(root: string, task: TaskEnvelope, options: PlanOptions 
   return { runId: `CC-${new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)}-${randomUUID().slice(0, 8)}`, task, assignments, planReview };
 }
 
+/** A task for the objective without surrounding whitespace. An objective that is empty or only whitespace is refused. */
 export function createTask(objective: string, risk: RiskClass, repository?: string, specializations: string[] = []): TaskEnvelope {
+  const text = objective.trim();
+  if (!text) throw new Error('A task objective must contain text, not only whitespace.');
   return {
     id: `T-${randomUUID()}`,
-    objective,
+    objective: text,
     ...(repository ? { repository } : {}),
     acceptanceCriteria: [],
     risk,

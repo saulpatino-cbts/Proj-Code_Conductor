@@ -205,16 +205,16 @@ function availableHarnesses(): Set<string> {
 }
 
 function plan(args: string[]): number {
-  const root = resolve(getOption(args, '--repo') ?? '.'); const objective = getOption(args, '--objective'); const risk = (getOption(args, '--risk') ?? 'R1') as RiskClass;
-  if (!objective) { console.error('ERROR plan.objective_required: --objective is required.'); return 2; }
+  const root = resolve(getOption(args, '--repo') ?? '.'); const objective = getOption(args, '--objective')?.trim(); const risk = (getOption(args, '--risk') ?? 'R1') as RiskClass;
+  if (!objective) { console.error('ERROR plan.objective_required: --objective is required and must contain text, not only spaces.'); return 2; }
   if (!['R0', 'R1', 'R2', 'R3', 'R4'].includes(risk)) { console.error(`ERROR plan.invalid_risk: ${risk}`); return 2; }
   const task = createTask(objective, risk, root, listOption(args, '--specializations'));
   console.log(JSON.stringify(planTask(root, task, { availableHarnesses: availableHarnesses(), ...(listOption(args, '--gate-profiles').length ? { gateProfiles: listOption(args, '--gate-profiles') } : {}) }), null, 2)); return 0;
 }
 
 async function run(args: string[]): Promise<number> {
-  const root = resolve(getOption(args, '--repo') ?? '.'); const objective = getOption(args, '--objective'); const risk = (getOption(args, '--risk') ?? 'R1') as RiskClass;
-  if (!objective) { console.error('ERROR run.objective_required: --objective is required.'); return 2; }
+  const root = resolve(getOption(args, '--repo') ?? '.'); const objective = getOption(args, '--objective')?.trim(); const risk = (getOption(args, '--risk') ?? 'R1') as RiskClass;
+  if (!objective) { console.error('ERROR run.objective_required: --objective is required and must contain text, not only spaces.'); return 2; }
   const execute = args.includes('--execute'); const workstation = new WorkstationStore();
   const toolOutput = getOption(args, '--tool-output');
   if (toolOutput !== undefined && !(TOOL_OUTPUT_MODES as readonly string[]).includes(toolOutput)) { console.error(`ERROR run.tool_output_invalid: --tool-output takes ${TOOL_OUTPUT_MODES.join(' or ')}.`); return 2; }

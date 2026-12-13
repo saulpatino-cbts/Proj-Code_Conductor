@@ -56,7 +56,7 @@ This session used the same host and the package built from the change above (`ex
 **Observed, not fixed here:**
 - In a multi-root workspace with no repository selected, the status bar says "Conductor: No Workspace", although a workspace is open. "No repository selected" would match the views. Fixed after this session: the item now says "Conductor: No repository selected" and opens the repository picker. The Doctor session below confirmed it in a window.
 - In Restricted Mode, the Workstation title still shows **Doctor** and **Refresh Local Discovery**. Doctor refuses with a clear message. `docs/UI.md` now says so, instead of implying that the buttons are replaced.
-- `ccon plan` accepts an objective made only of spaces and exits 0. The VS Code input box passes such an objective on.
+- `ccon plan` accepts an objective made only of spaces and exits 0. The VS Code input box passes such an objective on. Fixed after this session: `ccon plan` and `ccon run` refuse an empty or whitespace-only objective with exit 2, trim the rest, and the input box will not accept spaces alone. Unit and CLI tests cover it. On this host, the packaged `ccon.js` exited 2 for `plan --objective '   '` and `run --objective "<tab> "`, and planned `'  Add a test  '` as "Add a test". In a window, **Plan a Task** with four spaces showed "Describe the task in words; spaces alone are not a task.", Enter did not accept it, and no run was created.
 
 ## Follow-up session: Doctor and client states
 
