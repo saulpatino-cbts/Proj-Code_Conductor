@@ -4,6 +4,8 @@ All notable Code Conductor changes are recorded here. The project follows a pre-
 
 ## Unreleased
 
+- Close #14 after an audit of its acceptance criteria ([evidence](docs/validation/2026-12-13-issue-14-release-audit.md)). The v0.2.0 release workflow, checksums, strict provenance check and a clean-profile Marketplace install verify. A pre-release channel, a standalone CLI and a privacy disclosure are tracked in #267 and #268.
+- Close #18 with the Antigravity headless block kept ([evidence](docs/validation/2026-12-13-issue-18-agy-revalidation.md), ADR 0004 revalidation note). On agy 1.5.30, a headless `--mode accept-edits --sandbox` run wrote a file outside its workspace without asking. The next re-check is #269.
 - Audit #138 ([evidence](docs/validation/2026-12-13-issue-138-audit.md)):
   - In an empty window, Runs now shows its welcome and **Open Folder**, like the other views. Before, it showed a **Select a repository** row that opened an empty picker. **Select Repository** with no folder open now says to open a repository folder and offers **Open Folder**.
   - New tests check every sidebar row in five states (populated, Restricted Mode, malformed configuration, empty window, multi-root with nothing selected): a product icon and theme colour, the state spoken in words, an untrusted Markdown tooltip, a short label (run objectives are cut at 72 characters, whole in the tooltip), and only Code Conductor or listed VS Code commands. Another test guards against a webview, custom editor, remote asset or UI framework.

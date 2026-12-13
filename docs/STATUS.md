@@ -253,20 +253,32 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   webview or remote asset. #138 is closed; the live narrow-sidebar, theme, keyboard and
   screen-reader checks moved to
   [#265](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/265).
-- #14 remains the Marketplace/release-engineering path. Re-verified 2026-12-09:
+- [#14](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/14) was closed on
+  2026-12-13 after an audit of its acceptance criteria
+  ([evidence](validation/2026-12-13-issue-14-release-audit.md)). The v0.2.0 Release run passed
+  every job, including the Marketplace publish. The v0.2.0 checksums and the strict
+  provenance check verify. The Marketplace package installed into a clean Linux profile. Not
+  built yet: a pre-release channel and a standalone CLI
+  ([#267](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/267)), and a privacy and
+  telemetry disclosure ([#268](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/268)).
+  Earlier history: re-verified 2026-12-09:
   the v0.1.3 release's checksums and build-provenance attestation verify, and its
   release, attest and draft jobs passed. The Marketplace publish was denied because
   the workflow's Entra application was not yet a member of the `hybridcloudworks`
   publisher (Step 5 of [Marketplace publishing](MARKETPLACE-PUBLISHING.md)). The owner
   added it and removed the stray drafts; v0.2.0 published to the Marketplace on
-  2026-12-10. Clean-machine installation from the Marketplace is still unverified.
+  2026-12-10. Clean-profile installation from the Marketplace passed on Linux the same day
+  ([record](validation/2026-12-10-marketplace-vsix-smoke.md)).
 
 ## Limits to retain
 
 - Linux installed-VSIX command/document/task smoke passed as recorded above.
   Clean Windows, exhaustive interactive click-through and a real Obsidian walkthrough in VS Code
   remain outstanding. Mocked extension-host/URI tests are separate evidence.
-- Kiro modify remains fail-closed; Antigravity unattended execution stays blocked.
+- Kiro modify remains fail-closed; Antigravity unattended execution stays blocked. It was
+  re-checked on agy 1.5.30 on 2026-12-13: a headless `accept-edits` run wrote outside its
+  workspace ([evidence](validation/2026-12-13-issue-18-agy-revalidation.md)). #18 is closed;
+  the next re-check is [#269](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/269).
 - Context file reads and initial knowledge indexing require supported local Linux
   descriptor protection. The context optimizer MCP transport remains experimental.
 - No release, Marketplace publication, cloud provisioning or GitHub Project board

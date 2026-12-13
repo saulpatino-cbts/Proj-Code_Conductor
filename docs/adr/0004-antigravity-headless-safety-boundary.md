@@ -17,6 +17,10 @@ This conflicts with Code Conductor's separation-of-duties requirement because a 
 - Re-enable headless Antigravity only after the installed release is verified to provide a reliable least-privilege boundary and passes the Code Conductor workstation smoke tests.
 - Google models may still participate through another trusted harness such as GitHub Copilot when that harness exposes them and the task does not require Antigravity-specific capabilities.
 
+## Revalidation, 2026-12-13
+
+Re-checked on agy **1.5.30** ([#18](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/18), [evidence](../validation/2026-12-13-issue-18-agy-revalidation.md)). With `--mode accept-edits --sandbox`, a headless run wrote a file outside its workspace without asking; `--sandbox` restricts the terminal, not file edits. Plan-mode reads were refused in some sessions and allowed in another. The decision above stands. The next re-check is [#269](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/269).
+
 ## Consequences
 
 This reduces unattended Google-native coverage in v0.1 but preserves the stronger system invariant: assigned authority must be enforced by the harness/OS boundary, not by prompt wording alone.
