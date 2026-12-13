@@ -120,7 +120,8 @@ export function projectionDrift(root: string, pack: PackRecord, budget: DriftBud
   // Every folder above a hashed file, indexed once, so the cost grows with the paths, not their product.
   const covered = new Set<string>();
   for (const file of Object.keys(expected)) for (let at = file.lastIndexOf('/'); at > 0; at = file.lastIndexOf('/', at - 1)) covered.add(file.slice(0, at));
-  drift.unhashed = pack.projections.filter((path) => !(path in expected) && !covered.has(path.replace(/\/+$/, ''))).length;
+  const withoutTrailingSlash = (path: string) => { let end = path.length; while (end > 0 && path[end - 1] === '/') end -= 1; return path.slice(0, end); };
+  drift.unhashed = pack.projections.filter((path) => !(path in expected) && !covered.has(withoutTrailingSlash(path))).length;
   return drift;
 }
 export const driftCount = (drift: ProjectionDrift) => drift.changed.length + drift.missing.length + drift.unreadable.length;

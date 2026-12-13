@@ -125,17 +125,17 @@ function realDirectoryPath(base: string, rel: string): boolean {
 
 /** Read a small text file through one descriptor: the size checked is the size read, and no final symlink is followed. */
 function readSmall(path: string, limit = SMALL_FILE_BYTES): string {
-  let descriptor: number; let before: { dev: number; ino: number };
-  // Windows has no O_NOFOLLOW, so the descriptor is also bound to the identity lstat saw.
+  let descriptor: number; let before: { dev: number; ino: number } | undefined;
+  // Windows has no O_NOFOLLOW, so there the descriptor is bound to the identity lstat saw, as readBoundedFile does.
   try {
-    const link = lstatSync(path);
-    if (link.isSymbolicLink() || !link.isFile()) return '';
+    const link = process.platform === 'win32' ? lstatSync(path) : undefined;
+    if (link && (link.isSymbolicLink() || !link.isFile())) return '';
     before = link;
     descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   } catch { return ''; }
   try {
     const stat = fstatSync(descriptor);
-    if (!stat.isFile() || stat.size > limit || stat.dev !== before.dev || stat.ino !== before.ino) return '';
+    if (!stat.isFile() || stat.size > limit || (before && (stat.dev !== before.dev || stat.ino !== before.ino))) return '';
     const buffer = Buffer.alloc(stat.size + 1);
     let length = 0;
     for (let read = -1; read !== 0 && length < buffer.length;) {
