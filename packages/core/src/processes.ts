@@ -146,6 +146,8 @@ export interface ResolvedExecutable {
   /** Arguments that go before the caller's own, when `path` is an interpreter running the command's script (Windows npm and npx). */
   prefixArgs?: string[];
   problem?: string;
+  /** On Windows, the batch shim (such as `codex.cmd`) found where no .exe or .com was. It needs cmd.exe, so it is not run. */
+  batch?: string;
 }
 
 /**
@@ -193,7 +195,8 @@ export function resolveExecutable(command: string, env: NodeJS.ProcessEnv = proc
     const node = resolveExecutable('node', env, platform).path;
     const script = node ? join(dirname(node), NODE_BUNDLED_SCRIPTS[command]!) : undefined;
     if (node && script && isRegularFile(script)) return { path: node, prefixArgs: [script] };
-    return { problem: `\`${command}\` is a batch script (${batch}) and the ${command} bundled with Node was not found (${script ?? 'no node.exe on an absolute PATH entry'}), so it cannot run without cmd.exe` };
+    return { problem: `\`${command}\` is a batch script (${batch}) and the ${command} bundled with Node was not found (${script ?? 'no node.exe on an absolute PATH entry'}), so it cannot run without cmd.exe`, batch };
   }
-  return { problem: batch ? `\`${command}\` is a batch script (${batch}), which cannot run without cmd.exe and is not supported on Windows` : `command \`${command}\` not found on PATH` };
+  if (batch) return { problem: `\`${command}\` is a batch script (${batch}), which cannot run without cmd.exe and is not supported on Windows`, batch };
+  return { problem: `command \`${command}\` not found on PATH` };
 }

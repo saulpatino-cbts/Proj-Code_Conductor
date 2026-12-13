@@ -182,8 +182,9 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   passed failed and cancelled tasks, multi-root repository selection, the three Refresh
   buttons and Restricted Mode in a real window; the multi-root status bar wording it noted is
   fixed. A Doctor session showed installed, signed-in, not-signed-in, healthy and untrusted
-  client states kept apart; the literal Markdown in tooltips it found is fixed. Remaining: the
-  trusted state after a smoke test, and Codex installed through npm on Windows.
+  client states kept apart; the literal Markdown in tooltips it found is fixed, and Workstation
+  no longer calls a client installed when only a Windows batch wrapper of it (npm's
+  `codex.cmd`) was found. Remaining: the trusted state after a smoke test.
 - [#140](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/140): remaining
   orchestration UX acceptance, source-linked evidence and desktop validation.
 - [#142](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/142): full APM
