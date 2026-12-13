@@ -60,8 +60,9 @@ They create no repository files.
 Installed-VSIX click-throughs on Windows covered task outcomes including
 cancellation, repository switching and packaged-default navigation in an unrelated
 empty repository ([evidence](validation/2026-12-12-windows-vsix-clickthrough.md)).
-Still required: an open summary refreshing when its run changes, checked in a
-window, and all of this on a second host (Linux or macOS) with the current build.
+The same build passed planning, Runs refresh and configuration-error recovery on
+a second host, Linux arm64 under WSL. Still required: an open summary refreshing
+when its run changes, checked in a window, and macOS.
 
 ## Execution overview
 

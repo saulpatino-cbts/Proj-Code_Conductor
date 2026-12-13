@@ -189,9 +189,9 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   a planned run that appears in Runs, the worst outcome of concurrent tasks wins, run actions
   are bound to their identity, commands ask for a repository instead of doing nothing, a
   malformed `.code-conductor/config.json` no longer stops activation, Packs rows follow APM
-  file changes, and Doctor no longer calls a lock file verified. Remaining: a second host for
-  this build, a repository cloned at a path an earlier repository used, and the trusted
-  state after a smoke test.
+  file changes, and Doctor no longer calls a lock file verified. The same build passed
+  on a second host, Linux arm64 under WSL. Remaining: a repository cloned at a path an
+  earlier repository used, and the trusted state after a smoke test.
 - [#140](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/140): remaining
   orchestration UX acceptance, source-linked evidence and desktop validation.
 - [#142](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/142): full APM
