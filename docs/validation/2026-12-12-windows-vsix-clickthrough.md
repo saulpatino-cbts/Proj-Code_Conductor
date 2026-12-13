@@ -71,7 +71,7 @@ This session used the same host, VS Code 1.150.0, and the package built after th
 
 **Observed, not fixed here:**
 - Codex installed with npm on Windows is a `codex.cmd`/`codex.ps1` shim. Code Conductor launches clients only without a shell, so Doctor reports `INFO harness codex … version=unknown/not-applicable` and never checks its sign-in. Workstation, which looks for the command name, shows OpenAI Codex as "installed". The two disagree. Neither claims sign-in or trust.
-- The tooltips for AI clients, runs, assignments, next actions and roles show Markdown syntax literally, for example `**OpenAI Codex**` and `` `codex` ``. `markdown()` in `apps/vscode/src/extension.ts` adds every tooltip with `appendText`, which escapes it. Fixed after this session: the templates no longer use Markdown syntax, and run data stays escaped (covered by a unit test, not re-checked in a window).
+- The tooltips for AI clients, runs, assignments, next actions and roles show Markdown syntax literally, for example `**OpenAI Codex**` and `` `codex` ``. `markdown()` in `apps/vscode/src/extension.ts` adds every tooltip with `appendText`, which escapes it. Fixed after this session: the templates no longer use Markdown syntax, and run data stays escaped. A unit test covers it, and in a window the OpenAI Codex tooltip read "OpenAI Codex · provider openai · preferred surface cli", "Command: codex", and a run's tooltip began "CC-20261212180000-d4 · risk R0", with no `**` or backticks.
 
 ## Not covered
 
