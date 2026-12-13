@@ -197,10 +197,11 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   ([evidence](validation/2026-12-13-issue-140-audit.md)) fixed three gaps: pull request and
   checks links from the run's journal (origin checked on click), Source Control limited to
   the selected repository's worktrees, and view-level tests for refused approvals and
-  action clicks. Remaining: an executed R2 fixture rendered in the tree, head commit and
-  approval timestamps in the summary, a CLI re-plan command, the `human_required` status and
-  per-assignment timestamps in the schema, GitHub Gatekeeper links, and a dated VSIX smoke
-  with activation timing at the current build.
+  action clicks. #140 was closed on 2026-12-13; its remaining scope moved to follow-ups:
+  the `human_required` status, assignment and approval timestamps and head commit
+  ([#251](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/251)), a re-plan command and Gatekeeper links ([#252](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/252)), an executed R2 tree,
+  absent-provider and run-switching tests ([#253](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/253)), and activation timing with a live
+  VSIX walkthrough ([#254](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/254)).
 - [#142](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/142): full APM
   select/preview/approve/install/audit/update/removal workflow. An audit of every acceptance
   criterion on 2026-12-13, with Codex and Antigravity as outside reviewers, found and fixed
@@ -225,10 +226,12 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   audit of #141 on 2026-12-13 ([evidence](validation/2026-12-13-issue-141-audit.md)) added
   opening a note's declared sources and finding notes from a source, and recorded a
   [dogfood walkthrough](KNOWLEDGE-WALKTHROUGH.md) against a real Obsidian 1.15.1. That
-  walkthrough included the Obsidian URI opening the exact note. Remaining: a walkthrough in an
-  installed VSIX; Windows, macOS and remote indexing; CLI diagnostics; and any note edit,
-  regeneration or update workflow, which ADR 0023 leaves to its own reviewed slice. No automatic vault write is authorized
-  by connection.
+  walkthrough included the Obsidian URI opening the exact note. #141 was closed on
+  2026-12-13; its remaining scope moved to follow-ups: a live VSIX walkthrough ([#254](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/254)),
+  CLI diagnostics ([#255](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/255)), Windows CI and a decision on Windows, macOS and Remote - WSL
+  indexing ([#256](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/256)), an Agent entry point ([#257](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/257)), and a reviewed write workflow for
+  existing notes ([#258](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/258)), which ADR 0023 leaves to its own reviewed slice. No automatic
+  vault write is authorized by connection.
 - #137 (a cloud-synced Second Brain) was closed as not planned on 2026-12-10: the
   owner confirmed it was never Code Conductor scope. #138 stays open for the sidebar's
   run/next-action overview, workstation and policy status, and accessible narrow-sidebar
