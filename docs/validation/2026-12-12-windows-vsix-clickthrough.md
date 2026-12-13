@@ -54,14 +54,29 @@ This session used the same host and the package built from the change above (`ex
 | Restricted Mode in a real window | Passed. With Workspace Trust on, **Don't Trust** in Manage Workspace Trust switched the open `repo-a` window to Restricted Mode without a reload. The status bar showed "Conductor: Restricted Mode". The Overview showed "Repository: repo-a · Restricted Mode", "Workstation: not checked" and "Policy: not read". Workstation showed one **Restricted Mode** row. Runs kept listing the three runs, which come from the private run store, not the repository. **Doctor** started no task and said "Trust this workspace through VS Code before running…". Enter on the Workstation **Restricted Mode** row opened Manage Workspace Trust. After **Trust**, every view filled in again without a reload, and the status bar returned to "Conductor Ready". |
 
 **Observed, not fixed here:**
-- In a multi-root workspace with no repository selected, the status bar says "Conductor: No Workspace", although a workspace is open. "No repository selected" would match the views. Fixed after this session: the item now says "Conductor: No repository selected" and opens the repository picker (covered by a unit test, not re-checked in a window).
+- In a multi-root workspace with no repository selected, the status bar says "Conductor: No Workspace", although a workspace is open. "No repository selected" would match the views. Fixed after this session: the item now says "Conductor: No repository selected" and opens the repository picker. The Doctor session below confirmed it in a window.
 - In Restricted Mode, the Workstation title still shows **Doctor** and **Refresh Local Discovery**. Doctor refuses with a clear message. `docs/UI.md` now says so, instead of implying that the buttons are replaced.
 - `ccon plan` accepts an objective made only of spaces and exits 0. The VS Code input box passes such an objective on.
+
+## Follow-up session: Doctor and client states
+
+This session used the same host, VS Code 1.150.0, and the package built after the status bar fix (`extension.js` `883103bb…`, `ccon.js` `3654cacf…`). The machine has Claude Code 2.1.341 and Kiro CLI 2.36.0 signed in with subscriptions, Codex installed through npm, the GitHub CLI, APM, and the Claude, Codex and GitHub Pull Requests VS Code extensions. Doctor ran only each client's own status command. No smoke test ran, because that starts a model.
+
+| Check | Result |
+|---|---|
+| Multi-root status bar | Passed. With `repo-a` and `repo-b` open and nothing selected, the status bar said "Conductor: No repository selected". Clicking it opened the repository picker. After `repo-a` was picked, it said "Conductor Ready". |
+| Installed is not reported as signed in | Passed. Workstation **AI clients** said "4 installed" and listed Claude Code, OpenAI Codex, Kiro and Google Antigravity as "installed", and GitHub Copilot as "manual platform". The group tooltip says "Installed means found on this machine. Signed in and trusted are checked by Doctor and by the smoke tests." Each client's tooltip says "Installed. Whether it is signed in and trusted is what Doctor checks." |
+| Doctor separates installed, signed in, healthy and trusted | Passed. **Doctor** on the Workstation title ran as a task and ended with "Last task: succeeded". For Claude and Kiro it printed separate lines: `OK harness` (installed, with version), `OK signed-in … (subscription) per \`claude auth status\`` (or `kiro-cli whoami`), `OK healthy`, and `INFO trusted … read/modify: run \`ccon harness-smoke …\``. No client was reported as trusted without a smoke test. Platform clients (GitHub Copilot, Antigravity, Perplexity) printed `INFO … platform/manual` with no sign-in or trust claim. VS Code extensions and tools printed only that they were found. The same lines came from running the packaged `ccon.js doctor` directly. |
+| Not signed in | Passed. The window was restarted with `CLAUDE_CONFIG_DIR` pointing to an empty scratch folder. Doctor printed `WARN signed-in claude: not signed in per \`claude auth status\`; assignments will not start until it is.`, still `INFO` for trusted, while Workstation kept showing Claude Code as "installed". |
+
+**Observed, not fixed here:**
+- Codex installed with npm on Windows is a `codex.cmd`/`codex.ps1` shim. Code Conductor launches clients only without a shell, so Doctor reports `INFO harness codex … version=unknown/not-applicable` and never checks its sign-in. Workstation, which looks for the command name, shows OpenAI Codex as "installed". The two disagree. Neither claims sign-in or trust.
+- The tooltips for AI clients, runs, assignments, next actions and roles show Markdown syntax literally, for example `**OpenAI Codex**` and `` `codex` ``. `markdown()` in `apps/vscode/src/extension.ts` adds every tooltip with `appendText`, which escapes it.
 
 ## Not covered
 
 - Ending a task with Ctrl+C in its terminal. That reports an exit code, so it shows as failed, not cancelled.
-- Doctor and signed-in, healthy or trusted client states.
+- Doctor's trusted state after a passing smoke test, a client signed in with a separately billed key, and APM counts in a repository with packs.
 - Adding or removing a workspace folder while the window is open.
 - APM installation, executing runs, providers and pull request actions.
 - macOS.
