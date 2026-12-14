@@ -31,9 +31,11 @@ describe('privacy and telemetry disclosure (#268)', () => {
   it('sends the catalog request without credentials, to the repository the README names', () => {
     const catalog = sources.find(({ path }) => path === 'packages/apm-adapter/src/catalog.ts')!.text;
     expect(catalog).not.toMatch(/authorization|GITHUB_TOKEN|GH_TOKEN|bearer/i);
-    expect(catalog).toContain('https://api.github.com/repos/${CATALOG_MIRROR}');
+    // The source line itself, as written in catalog.ts (a template with the mirror constant), not an evaluated URL.
+    const apiSource = ['https://api.github.com/repos/', '$', '{CATALOG_MIRROR}'].join('');
+    expect(catalog).toContain(apiSource);
     // The allowlisted file talks to that one API and nothing else.
-    expect([...catalog.matchAll(/https?:\/\/[^\s'"`]+/g)].map((match) => match[0])).toEqual(['https://api.github.com/repos/${CATALOG_MIRROR}']);
+    expect([...catalog.matchAll(/https?:\/\/[^\s'"`]+/g)].map((match) => match[0])).toEqual([apiSource]);
     const readme = readFileSync(join(root, 'README.md'), 'utf8');
     expect(readme).toContain('## Privacy and telemetry');
     const section = readme.slice(readme.indexOf('## Privacy and telemetry'), readme.indexOf('\n## ', readme.indexOf('## Privacy and telemetry') + 5));
