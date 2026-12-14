@@ -259,8 +259,10 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   every job, including the Marketplace publish. The v0.2.0 checksums and the strict
   provenance check verify. The Marketplace package installed into a clean Linux profile. Not
   built yet: a pre-release channel and a standalone CLI
-  ([#267](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/267)), and a privacy and
-  telemetry disclosure ([#268](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/268)).
+  ([#267](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/267)). The privacy and
+  telemetry disclosure and the Marketplace signature check were added on 2026-12-13
+  ([#268](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/268); README "Privacy
+  and telemetry", `tests/policy/privacy-disclosure.test.ts`).
   Earlier history: re-verified 2026-12-09:
   the v0.1.3 release's checksums and build-provenance attestation verify, and its
   release, attest and draft jobs passed. The Marketplace publish was denied because
