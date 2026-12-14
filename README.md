@@ -75,6 +75,67 @@ in ADRs next to the code.
 
 See [`docs/APPROVALS.md`](docs/APPROVALS.md) and [`SECURITY.md`](SECURITY.md).
 
+## Privacy and telemetry
+
+Architect Code Conductor sends no telemetry to the project. Neither the VS Code extension
+nor the `ccon` CLI uses VS Code's telemetry API or an analytics service. VS Code's own
+telemetry follows VS Code's settings.
+
+Nothing goes out when the extension starts, refreshes or watches files: those steps only
+read local files and ask whether commands are on your `PATH`.
+
+**What can reach the network, and only after you start it:**
+
+- **The pack catalog.** **Discover APM Pack Catalog** and **Validate APM Catalog
+  Selection** (`ccon apm-catalog`) read the public catalog from the GitHub REST API
+  (`api.github.com`, repository `hybridcloudworks/Proj-AgentPacks`). These are
+  unauthenticated `GET` requests with a `Code-Conductor` user agent. GitHub sees your IP
+  address, or your proxy's: they honour `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`. This is
+  the only network request Code Conductor's own code makes.
+- **Programs on your machine**, run with your own environment and sign-in:
+  - **Provider clients.** When a run executes, the clients you have installed and enabled
+    (for example Claude Code or Codex) receive the task prompt, which can include handoff
+    notes from earlier assignments. They send it, and the repository content they read, to
+    their provider under your account and its terms. A client may also use MCP servers
+    you configured in it, some of them remote.
+  - **Gates.** The checks a run uses can contact services. For example, the
+    `terraform-plan` gate runs `terraform plan` with your cloud credentials and the
+    configuration's provider plugins.
+  - **`git` and `gh`.** A branch is pushed, and a draft pull request is opened with the
+    generated title and body, only after you approve that in a terminal. If the pull
+    request cannot be opened, the push stays done. `ccon github-gate` reads a pull request's
+    checks, reviews and merge state with `gh pr view`.
+  - **APM.** The APM CLI downloads packs from their sources when you preview, apply or audit
+    packs.
+  - **Doctor.** It asks the clients whether you are signed in (for example
+    `claude auth status`).
+  - **Your browser** opens documentation, a pull request or its checks when you choose them.
+- **Knowledge notes** stay in your local Obsidian vault. The Obsidian CLI and `obsidian://`
+  links work locally, and Code Conductor syncs nothing. If you sync the vault (for example
+  with Obsidian Sync), the notes go with it. They include the repository's absolute local
+  path, source file paths and their SHA-256 digests.
+
+Code Conductor does not ask for your provider or Git credentials and does not store them.
+Clients and `git` read them from your environment and configuration. A credential in a Git
+remote URL is never shown: the approval prompt shows the URL without it and binds a digest
+of the exact URL.
+
+**Where local data is kept:**
+
+- `~/.code-conductor` (or `CODE_CONDUCTOR_HOME`):
+  - run records and their event journals, handoff packets and bounded gate output;
+  - worktrees;
+  - saved pack install plans and apply records, including the earlier contents of files
+    an apply changed;
+  - `workstation.json` (trust and smoke-test status);
+  - local context-optimization estimates;
+  - temporary files.
+- VS Code workspace storage: local discovery results, the workspace fingerprint and start
+  mode, and the knowledge vault connection.
+- VS Code secret storage: the interview answers you choose to save.
+- Your repository: the files an approved pack apply writes.
+- Your vault: the notes knowledge setup creates after you approve them.
+
 ## Product shape
 
 Architect Code Conductor v0.x is intentionally **not another standalone desktop app**.

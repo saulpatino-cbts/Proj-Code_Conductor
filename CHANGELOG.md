@@ -4,6 +4,14 @@ All notable Code Conductor changes are recorded here. The project follows a pre-
 
 ## Unreleased
 
+- Add a **Privacy and telemetry** section to the README, which also ships in the extension (#268). It covers:
+  - no telemetry is sent to the project;
+  - nothing goes out at startup;
+  - the pack catalog's unauthenticated GitHub API read is the only request Code Conductor's own code makes;
+  - which programs you start can reach the network (provider clients, gates such as `terraform plan`, `git` and `gh` after a terminal approval, APM, Doctor's sign-in checks);
+  - how credentials are handled, and where local data is kept.
+
+  A policy test fails if a new network client, a second endpoint in the catalog, a credential on the catalog request or a telemetry API appears. `docs/RELEASE.md` now explains the Marketplace's own signature check, how it differs from the GitHub attestation, and the `extensions.verifySignature` setting.
 - Close #14 after an audit of its acceptance criteria ([evidence](docs/validation/2026-12-13-issue-14-release-audit.md)). The v0.2.0 release workflow, checksums, strict provenance check and a clean-profile Marketplace install verify. A pre-release channel, a standalone CLI and a privacy disclosure are tracked in #267 and #268.
 - Close #18 with the Antigravity headless block kept ([evidence](docs/validation/2026-12-13-issue-18-agy-revalidation.md), ADR 0004 revalidation note). On agy 1.5.30, a headless `--mode accept-edits --sandbox` run wrote a file outside its workspace without asking. The next re-check is #269.
 - Audit #138 ([evidence](docs/validation/2026-12-13-issue-138-audit.md)):

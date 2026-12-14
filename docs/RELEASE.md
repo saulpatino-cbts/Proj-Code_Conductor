@@ -125,6 +125,19 @@ gh attestation verify code-conductor-<version>.vsix --repo saulpatinojr/Proj-Cod
 
 `<commit>` is the commit the release notes name. Check that it is on `main`.
 
+**Installed from the Marketplace.** The Visual Studio Marketplace signs every extension
+when it is published, and VS Code checks that signature when it installs an extension.
+That check verifies the package's source and that it was not modified
+([Extension runtime security](https://code.visualstudio.com/docs/configure/extensions/extension-runtime-security),
+"Marketplace protections"; page dated 2026-12-09, checked 2026-12-13). The
+`extensions.verifySignature` setting can turn the check off; VS Code's
+[Extension Marketplace](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_the-extension-signature-cannot-be-verified-by-vs-code)
+page advises caution before installing an extension whose signature cannot be verified.
+That signature is the Marketplace's. The attestation checked above is this repository's
+build provenance. For a `.vsix` downloaded from GitHub Releases and installed from a file,
+use the checksums and attestation above; the VS Code pages do not describe a signature
+check for that case.
+
 With only `--repo`, `gh attestation verify` accepts a signature from any workflow on any
 branch of the repository. The other flags pin it down to:
 
