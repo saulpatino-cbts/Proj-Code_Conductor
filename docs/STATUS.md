@@ -211,6 +211,9 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   ([#251](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/251)), a re-plan command and Gatekeeper links ([#252](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/252)), an executed R2 tree,
   absent-provider and run-switching tests ([#253](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/253)), and activation timing with a live
   VSIX walkthrough ([#254](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/254)).
+  The #253 tests were added on 2026-12-13 (the three tests marked #253 in
+  `tests/vscode/extension-events.test.ts`). They are unit tests against a mocked VS Code
+  host; they do not replace the live walkthrough in #254.
 - [#142](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/142): full APM
   select/preview/approve/install/audit/update/removal workflow. An audit of every acceptance
   criterion on 2026-12-13, with Codex and Antigravity as outside reviewers, found and fixed

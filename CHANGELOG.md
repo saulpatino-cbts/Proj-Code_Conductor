@@ -4,6 +4,12 @@ All notable Code Conductor changes are recorded here. The project follows a pre-
 
 ## Unreleased
 
+- Add three sidebar tests for #253 in `tests/vscode/extension-events.test.ts`. The behaviour already existed; these tests pin it down:
+  - an executed R2 run read from a stored manifest and results (builder, a challenger on another provider, and the validator). The test checks each role, dependency, provider and surface, outcome, finding and gate, and the complete row list, so no invented stage or action row can appear;
+  - a plan whose chosen provider was absent from this machine at planning time. The test checks that the summary records the absence, swaps in no other provider and claims no current availability;
+  - switching between two runs, and to another repository and back. The test checks that no row, command binding or open summary from the previous run or repository remains.
+
+  Nine source mutations were each caught by at least one of the tests.
 - Add a **Privacy and telemetry** section to the README, which also ships in the extension (#268). It covers:
   - no telemetry is sent to the project;
   - nothing goes out at startup;

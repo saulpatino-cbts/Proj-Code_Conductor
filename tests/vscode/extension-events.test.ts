@@ -761,6 +761,136 @@ process.exit(2);
     expect(document.getText()).toContain('Current availability/trust is not established');
     expect(host.tasks).toEqual([]);
   });
+  it('renders an executed R2 run from its stored manifest and results: roles, dependencies, providers, outcomes and gates, and nothing invented (#253)', async () => {
+    const { run, runPath } = await setup(false);
+    const reviewer = { id: 'review', taskId: 'T', agentId: 'reviewer', role: 'reviewer', stance: 'critical', provider: 'anthropic', harness: 'claude', surface: 'ide', billingChannel: 'subscription', authority: ['observe'], dependsOn: ['A'] };
+    const validator = { id: 'validate', taskId: 'T', agentId: 'code-conductor-validator', role: 'validator', stance: 'neutral', provider: 'code-conductor', harness: 'internal-validator', surface: 'local', billingChannel: 'local', authority: ['observe'], dependsOn: ['A', 'review'] };
+    const executed = {
+      ...run, task: { ...run.task, risk: 'R2', objective: 'Executed R2 run' },
+      assignments: [{ ...run.assignments[0]!, surface: 'ide' }, reviewer, validator],
+      results: [
+        { ...awaitingResult, surface: 'ide', status: 'completed', recommendation: 'ready' },
+        { ...awaitingResult, assignmentId: 'review', agentId: 'reviewer', role: 'reviewer', stance: 'critical', provider: 'anthropic', harness: 'claude', surface: 'ide', status: 'completed', recommendation: 'changes_required', findings: [{ id: 'F1', severity: 'high', summary: 'Missing regression test', evidenceIds: [], blocking: true }] },
+        { ...awaitingResult, assignmentId: 'validate', agentId: 'code-conductor-validator', role: 'validator', stance: 'neutral', provider: 'code-conductor', harness: 'internal-validator', surface: 'local', billingChannel: 'local', status: 'failed', recommendation: 'changes_required', blockers: ['lint failed'] },
+      ],
+      gates: [{ gate: 'unit-tests', status: 'passed', blocking: true, evidenceIds: [], summary: '12 passed' }, { gate: 'lint', status: 'failed', blocking: false, evidenceIds: [] }],
+      mergeDecision: { decision: 'changes_required', rationale: 'A blocking review finding is open.', evidenceIds: [] },
+    };
+    writeFileSync(join(runPath, 'manifest.json'), JSON.stringify(executed));
+    await host.commands.get('codeConductor.refreshRuns')!();
+    // Read the rows the way VS Code does: through the tree provider's items.
+    const tree = host.trees.get('codeConductor.runs');
+    const runItem = tree.getChildren().find((item: any) => item.node.contextValue === 'run');
+    expect(tree.getTreeItem(runItem).label).toBe('Executed R2 run');
+    expect(runItem.node.tooltip.value).toContain('risk R2');
+    const items = tree.getChildren(runItem).map((item: any) => tree.getTreeItem(item));
+    // The complete child list: recorded rows, then the next actions this record derives. No stage or phase rows.
+    expect(items.map((item: any) => item.label)).toEqual(['Decision: changes_required', 'Plan details and approval boundaries', 'builder · OpenAI Codex', 'reviewer · Claude Code', 'validator · Architect Code Conductor Validator', 'gate · unit-tests', 'gate · lint', 'Related knowledge', 'Resolve 1 blocking finding(s) from reviewer (claude@ide)', 'validator (internal-validator@local) failed']);
+    const byLabel = (label: string) => items.find((item: any) => item.label === label);
+    expect(byLabel('Decision: changes_required').description).toBe('A blocking review finding is open.');
+    expect(byLabel('builder · OpenAI Codex').description).toBe('completed · ready');
+    expect(byLabel('builder · OpenAI Codex').tooltip.value).toContain('builder (constructive, ide)');
+    expect(byLabel('builder · OpenAI Codex').tooltip.value).toContain('Depends on: none. Provider: openai.');
+    expect(byLabel('reviewer · Claude Code').description).toBe('completed · changes_required · 1 blocking');
+    expect(byLabel('reviewer · Claude Code').tooltip.value).toContain('reviewer (critical, ide)');
+    expect(byLabel('reviewer · Claude Code').tooltip.value).toContain('Depends on: A. Provider: anthropic.');
+    expect(byLabel('reviewer · Claude Code').tooltip.value).toContain('high: Missing regression test');
+    expect(byLabel('validator · Architect Code Conductor Validator').description).toBe('failed · changes_required');
+    expect(byLabel('validator · Architect Code Conductor Validator').tooltip.value).toContain('code-conductor-validator (neutral, local)');
+    expect(byLabel('validator · Architect Code Conductor Validator').tooltip.value).toContain('Depends on: A, review. Provider: code-conductor.');
+    expect(byLabel('validator · Architect Code Conductor Validator').tooltip.value).toContain('lint failed');
+    expect(byLabel('gate · unit-tests').description).toBe('passed · blocking · 12 passed');
+    expect(byLabel('gate · lint').description).toBe('failed · advisory');
+    expect(host.tasks).toEqual([]);
+  });
+  it('shows a planned provider that was absent from this machine as recorded, without swapping it or calling it available (#253)', async () => {
+    const { run, runPath } = await setup(false);
+    const planned = {
+      ...run, assignments: [{ ...run.assignments[0]!, provider: 'amazon', harness: 'kiro', surface: 'acp' }],
+      planReview: {
+        version: 1, capturedAt: '2026-10-28T00:59:00Z',
+        specializations: { source: 'none', values: [] },
+        providers: [{ harness: 'kiro', provider: 'amazon', surface: 'acp', localClientRequired: true, inventory: 'absent' }, { harness: 'codex', provider: 'openai', surface: 'ide', localClientRequired: false, inventory: 'present' }],
+        checks: { state: 'unavailable', selection: 'detected', gates: [] },
+      },
+    };
+    writeFileSync(join(runPath, 'manifest.json'), JSON.stringify(planned));
+    await host.commands.get('codeConductor.refreshRuns')!();
+    const node = rows().find((row: any) => row.contextValue === 'run');
+    const assignments = node.children.filter((row: any) => row.label.startsWith('builder ·'));
+    expect(assignments.map((row: any) => row.label)).toEqual(['builder · Kiro']);
+    expect(assignments[0].tooltip.value).toContain('Provider: amazon. Billing lane: subscription (planned, not authenticated). Current availability/trust: not recorded here.');
+    // Open the summary through the plan row, as a person would.
+    const plan = node.children.find((row: any) => row.label === 'Plan details and approval boundaries');
+    await host.commands.get(plan.command.command)!(...plan.command.arguments);
+    const text = [...host.documents.values()].find((item: any) => item.uri.scheme === 'code-conductor-run').getText();
+    const chosen = text.split('\n').filter((line: string) => line.startsWith('- A: chosen'));
+    expect(chosen).toEqual(['- A: chosen amazon / kiro / acp; no result recorded. Current availability/trust is not established by this record. Planning inventory: absent; local client required. This is adapter discovery, not authentication or trust.']);
+    expect(text).toContain('| kiro | amazon / acp | yes | absent |');
+    expect(text).toContain('| codex | openai / ide | no | present |');
+    expect(text).toContain('no alternative is automatically selected here');
+    expect(text).not.toMatch(/chosen openai/);
+    expect(host.tasks).toEqual([]);
+  });
+  it('leaves no row of the previous run or repository behind when switching between them (#253)', async () => {
+    const vscode = await import('vscode');
+    const shown: string[] = [];
+    vi.spyOn(vscode.window, 'showTextDocument').mockImplementation((async (document: any) => { shown.push(document.uri.path); return undefined; }) as any);
+    const { run, runPath } = await setup(false);
+    const repository = run.task.repository;
+    const provider = host.providers.get('code-conductor-run');
+    const render = (id: string): string => provider.provideTextDocumentContent(vscode.Uri.parse(`code-conductor-run:/${id}.md`));
+    const first = { ...run, task: { ...run.task, objective: 'First run only' }, assignments: [{ ...run.assignments[0]!, agentId: 'agent-first-only', role: 'first-role' }] };
+    writeFileSync(join(runPath, 'manifest.json'), JSON.stringify(first));
+    const secondId = 'CC-test-second'; mkdirSync(join(runPath, '..', secondId));
+    const second = { ...run, runId: secondId, task: { ...run.task, objective: 'Second run only' }, assignments: [{ ...run.assignments[0]!, agentId: 'agent-second-only', role: 'second-role', harness: 'kiro', provider: 'amazon' }], gates: [{ gate: 'second-gate', status: 'passed', blocking: true, evidenceIds: [] }] };
+    writeFileSync(join(runPath, '..', secondId, 'manifest.json'), JSON.stringify(second));
+    const foreignRepository = join(temp, 'other-repository'); mkdirSync(foreignRepository);
+    const foreignId = 'CC-test-foreign'; mkdirSync(join(runPath, '..', foreignId));
+    writeFileSync(join(runPath, '..', foreignId, 'manifest.json'), JSON.stringify({ ...run, runId: foreignId, task: { ...run.task, repository: foreignRepository, objective: 'Other repository run' }, assignments: [{ ...run.assignments[0]!, agentId: 'agent-foreign-only', role: 'foreign-role' }] }));
+    await host.commands.get('codeConductor.refreshRuns')!();
+    const runs = () => rows().filter((row: any) => row.contextValue === 'run');
+    // Every top-level row, so a foreign record shown as an unavailable row is caught too.
+    const top = () => rows().map((row: any) => row.label);
+    /** Every run id a row (or its children) is bound to through its command. */
+    const boundRuns = (nodes: any[]): string[] => nodes.flatMap((node: any) => [...(typeof node.command?.arguments?.[0] === 'string' && node.command.arguments[0].startsWith('CC-') ? [node.command.arguments[0]] : []), ...boundRuns(node.children ?? [])]);
+    const childLabels = (row: any) => row.children.filter((child: any) => child.command?.command !== 'codeConductor.performAction').map((child: any) => child.label);
+    expect(top()).toEqual(['Second run only', 'First run only']);
+    const [secondRow, firstRow] = runs();
+    expect(childLabels(secondRow)).toEqual(['Planned only', 'Plan details and approval boundaries', 'second-role · Kiro', 'gate · second-gate', 'Related knowledge']);
+    expect(childLabels(firstRow)).toEqual(['Planned only', 'Plan details and approval boundaries', 'first-role · OpenAI Codex', 'Related knowledge']);
+    expect(new Set(boundRuns([secondRow]))).toEqual(new Set([secondId]));
+    expect(new Set(boundRuns([firstRow]))).toEqual(new Set([run.runId]));
+    // Clicking one run, then the other, shows each run's own summary in turn.
+    await host.commands.get(firstRow.command.command)!(...firstRow.command.arguments);
+    expect(shown.at(-1)).toBe(`/${run.runId}.md`);
+    expect(render(run.runId)).toContain('agent-first-only');
+    expect(render(run.runId)).not.toMatch(/agent-second-only|second-gate|Second run only|agent-foreign-only/);
+    await host.commands.get(secondRow.command.command)!(...secondRow.command.arguments);
+    expect(shown.at(-1)).toBe(`/${secondId}.md`);
+    expect(render(secondId)).toContain('agent-second-only');
+    expect(render(secondId)).not.toMatch(/agent-first-only|First run only|agent-foreign-only/);
+    // Switching repository replaces every run row and command binding, and the open summaries stop rendering.
+    host.folders = [{ uri: { fsPath: repository }, name: 'repository' }, { uri: { fsPath: foreignRepository }, name: 'other-repository' }];
+    host.picks = [(items: any[]) => items.find((item) => item.description === foreignRepository)];
+    await host.commands.get('codeConductor.selectWorkspace')!();
+    expect(top()).toEqual(['Other repository run']);
+    expect(childLabels(runs()[0])).toEqual(['Planned only', 'Plan details and approval boundaries', 'foreign-role · OpenAI Codex', 'Related knowledge']);
+    expect(new Set(boundRuns(rows()))).toEqual(new Set([foreignId]));
+    expect(new Set(boundRuns(overview()))).not.toContain(run.runId);
+    expect(new Set(boundRuns(overview()))).not.toContain(secondId);
+    expect(render(run.runId)).toBe(`Run ${run.runId} could not be read here. Use \`ccon next --run ${run.runId}\` in a terminal.`);
+    expect(render(secondId)).toBe(`Run ${secondId} could not be read here. Use \`ccon next --run ${secondId}\` in a terminal.`);
+    const openedBefore = shown.length;
+    await host.commands.get('codeConductor.openRun')!(secondId);
+    expect(shown.length).toBe(openedBefore);
+    // Switching back restores only this repository's runs.
+    host.picks = [(items: any[]) => items.find((item) => item.description === repository)];
+    await host.commands.get('codeConductor.selectWorkspace')!();
+    expect(top()).toEqual(['Second run only', 'First run only']);
+    expect(new Set(boundRuns(rows()))).toEqual(new Set([secondId, run.runId]));
+    expect(render(foreignId)).toBe(`Run ${foreignId} could not be read here. Use \`ccon next --run ${foreignId}\` in a terminal.`);
+  });
   it('retains completion when start/end precede task scheduling resolution', async () => {
     await setup(false);
     await host.commands.get('codeConductor.doctor')!();
