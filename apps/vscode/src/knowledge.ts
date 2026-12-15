@@ -163,6 +163,8 @@ function sourceReference(value: unknown): KnowledgeSourceReference {
   if (value.kind === 'run' && plain(value.id, 160) && /^[A-Za-z0-9_-]+$/.test(value.id)) return { kind: 'run', id: value.id };
   throw new Error('Unsupported source.');
 }
+/** A note's metadata breaks a documented format rule. The message names the rule and holds no note content, so it is shown with the note's path. */
+class KnowledgeFormatError extends Error {}
 function parseMetadata(text: string): ParsedKnowledgeMetadata | undefined {
   // Screening precedes retention: cache entries never contain note bodies or credentials.
   if (sensitiveText(text)) throw new Error('Sensitive note excluded.');
@@ -174,11 +176,12 @@ function parseMetadata(text: string): ParsedKnowledgeMetadata | undefined {
   const metadata: unknown = parsed.toJS({ maxAliasCount: 10 });
   if (!record(metadata) || !record(metadata.code_conductor)) return undefined;
   const data = metadata.code_conductor;
-  if (Object.keys(data).some((key) => !['version', 'id', 'kind', 'repository', 'sources', 'edges'].includes(key)) || data.version !== 1 || !plain(data.id, 80) || !/^[A-Za-z0-9_-]+$/.test(data.id) || (!plain(data.kind, 40) || !KINDS.includes(data.kind)) || !plain(data.repository, 1000) || !isAbsolute(data.repository)) throw new Error('Unsupported knowledge metadata.');
-  if (!Array.isArray(data.sources) || data.sources.length > 32 || !Array.isArray(data.edges) || data.edges.length > 32) throw new Error('Invalid knowledge relationships.');
+  if (Object.keys(data).some((key) => !['version', 'id', 'kind', 'repository', 'sources', 'edges'].includes(key)) || data.version !== 1 || !plain(data.id, 80) || !/^[A-Za-z0-9_-]+$/.test(data.id) || (!plain(data.kind, 40) || !KINDS.includes(data.kind)) || !plain(data.repository, 1000) || !isAbsolute(data.repository)) throw new KnowledgeFormatError(`code_conductor needs version 1, an id of letters, digits, - or _, a kind (${KINDS.join(', ')}) and an absolute repository path, and no other keys.`);
+  if (!Array.isArray(data.sources) || data.sources.length > 32) throw new KnowledgeFormatError('code_conductor.sources must be a list of at most 32 sources; write sources: [] when there are none.');
+  if (!Array.isArray(data.edges) || data.edges.length > 32) throw new KnowledgeFormatError('code_conductor.edges must be a list of at most 32 edges; write edges: [] when there are none.');
   const sources = data.sources.map(sourceReference);
   const edges = data.edges.map((edge) => {
-    if (!record(edge) || Object.keys(edge).some((key) => !['kind', 'target', 'source'].includes(key)) || (!plain(edge.kind, 40) || !EDGES.includes(edge.kind)) || !plain(edge.target, 80) || !/^[A-Za-z0-9_-]+$/.test(edge.target) || !Number.isSafeInteger(edge.source) || Number(edge.source) < 0 || Number(edge.source) >= sources.length) throw new Error('Invalid knowledge edge.');
+    if (!record(edge) || Object.keys(edge).some((key) => !['kind', 'target', 'source'].includes(key)) || (!plain(edge.kind, 40) || !EDGES.includes(edge.kind)) || !plain(edge.target, 80) || !/^[A-Za-z0-9_-]+$/.test(edge.target) || !Number.isSafeInteger(edge.source) || Number(edge.source) < 0 || Number(edge.source) >= sources.length) throw new KnowledgeFormatError(`Each edge needs a kind (${EDGES.join(', ')}), a target note id and the index of one of its sources, and no other keys.`);
     return { kind: edge.kind, target: edge.target, source: Number(edge.source) };
   });
   return { id: data.id, kind: data.kind, repository: data.repository, sources, edges };
@@ -266,7 +269,7 @@ export function indexVault(input: VaultConnection, cache?: KnowledgeIndexCache):
           if (parsed) result.notes.push(parsed);
           else if (metadata) discardMetadata(cache, sha256);
         } catch (error) { discardMetadata(cache, sha256); throw error; }
-      } catch { result.diagnostics.push('A note or directory was excluded by scope, format, sensitivity or read limits.'); }
+      } catch (error) { result.diagnostics.push(error instanceof KnowledgeFormatError ? `${path} was excluded: ${error.message}` : 'A note or directory was excluded by scope, format, sensitivity or read limits.'); }
     }
     } finally { handle.closeSync(); }
   };

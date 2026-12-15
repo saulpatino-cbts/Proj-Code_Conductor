@@ -278,9 +278,9 @@ const POLICY = 'name: code-conductor-preview\nversion: "1"\nenforcement: block\n
  * may `files` hold the repository's `apm.lock.yaml`, for native APM to rewrite in place (`keepsEmptyLock`).
  * With `local`, `files` may also hold validated local source (`LOCAL_SOURCE` paths), and the
  * project's local-source projections are compared with the packs'. `targets` must be the targets the
- * staged `apm.yml` declares; APM deploys to exactly those.
+ * staged `apm.yml` declares; APM deploys to exactly those. `operation` names the caller in the missing-prerequisite message.
  */
-export async function stagedNativeInstall(repository: string, selected: readonly PreviewPack[], files: Readonly<Record<string, string>>, capture: readonly string[] = [], previous: readonly PreviewPack[] = selected, local = false, targets: readonly PlanTarget[] = ['codex']): Promise<StagedInstall> {
+export async function stagedNativeInstall(repository: string, selected: readonly PreviewPack[], files: Readonly<Record<string, string>>, capture: readonly string[] = [], previous: readonly PreviewPack[] = selected, local = false, targets: readonly PlanTarget[] = ['codex'], operation = 'Preview'): Promise<StagedInstall> {
   requireDescriptorLocation('APM projection preview');
   const root = canonicalRoot(repository);
   const catalog = (packs: readonly PreviewPack[]) => packs.length <= PREVIEW_PACKS.length && new Set(packs).size === packs.length && packs.every((pack) => PREVIEW_PACKS.includes(pack));
@@ -288,7 +288,7 @@ export async function stagedNativeInstall(repository: string, selected: readonly
   if (!planTargets(targets)) throw new Error('Unsupported plan targets.');
   if (typeof files['apm.yml'] !== 'string' || Object.keys(files).some((name) => !['apm.yml', '.gitignore'].includes(name) && !(local && LOCAL_SOURCE.test(name)) && !(name === 'apm.lock.yaml' && !selected.length))) throw new Error('Unsupported staged input.');
   const apm = resolveExecutable('apm').path; const bwrap = resolveExecutable('bwrap').path;
-  if (!apm || !bwrap) throw new Error(`Preview requires APM ${SUPPORTED_APM_VERSION} and bubblewrap on absolute PATH entries.`);
+  if (!apm || !bwrap) throw new Error(`${operation} requires APM ${SUPPORTED_APM_VERSION} and bubblewrap on absolute PATH entries.`);
   // Refuse unsupported local metadata before allocating staging or using the network.
   // Comparison re-reads it after native work, so this is never a freshness claim.
   lock(root, previous, { bytes: TOTAL }, false, local, targets);

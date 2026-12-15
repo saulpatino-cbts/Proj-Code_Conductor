@@ -22,6 +22,19 @@ function writeNote(connection: VaultConnection, name: string, overrides: Record<
   return path;
 }
 describe.skipIf(process.platform !== 'linux')('bounded read-only knowledge index', () => {
+  it('names the format rule an excluded note breaks, with its vault path, and keeps other exclusions generic (#249 F4)', () => {
+    const { connection } = fixture();
+    writeNote(connection, 'no-edges.md', { edges: undefined });
+    writeNote(connection, 'bad-kind.md', { kind: 'nonsense' });
+    writeNote(connection, 'secret.md', {}, 'token: ghp_' + 'a'.repeat(36));
+    const { notes, diagnostics } = indexVault(connection);
+    expect(notes).toHaveLength(0);
+    expect(diagnostics).toContain('project/no-edges.md was excluded: code_conductor.edges must be a list of at most 32 edges; write edges: [] when there are none.');
+    expect(diagnostics.find((item) => item.startsWith('project/bad-kind.md was excluded: code_conductor needs version 1'))).toBeDefined();
+    // A sensitive note is not named and its content is not echoed.
+    expect(diagnostics).toContain('A note or directory was excluded by scope, format, sensitivity or read limits.');
+    expect(diagnostics.join('\n')).not.toMatch(/secret\.md|ghp_/);
+  });
   it('matches local provenance, keeps remote/run claims unverified and preserves prose', () => {
     const { connection, repository } = fixture(); writeFileSync(join(repository, 'decision.md'), 'approved decision');
     const path = writeNote(connection, 'one.md', { sources: [{ kind: 'file', path: 'decision.md', sha256: hash('approved decision') }, { kind: 'issue', id: 'owner/repo#7' }, { kind: 'run', id: 'CC-run' }], edges: [{ kind: 'related_to', target: 'two', source: 0 }] });

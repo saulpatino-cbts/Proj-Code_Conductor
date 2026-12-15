@@ -3,8 +3,8 @@ import { chmodSync, linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, write
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse, stringify } from 'yaml';
-import { afterEach, describe, expect, it } from 'vitest';
-import { assemblePlan, declaredPacks, keepsEmptyLock, localSourceFiles, ManifestRefusal, manifestTargets, planManifest, readLocalSource, readMetadata } from '../../packages/apm-adapter/src/install-plan.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { assemblePlan, declaredPacks, keepsEmptyLock, planPackInstall, localSourceFiles, ManifestRefusal, manifestTargets, planManifest, readLocalSource, readMetadata } from '../../packages/apm-adapter/src/install-plan.js';
 import { comparePackProjections, reference, type StagedInstall } from '../../packages/apm-adapter/src/projection-preview.js';
 import { REVIEWED_PACK_PINS, SUPPORTED_APM_VERSION } from '../../packages/apm-adapter/src/pins.js';
 
@@ -13,7 +13,7 @@ const typescript = 'typescript-distinguished-engineer-pack' as const;
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 const governed = 'compilation:\n  source_attribution: true\n';
 const roots: string[] = [];
-afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { vi.unstubAllEnvs(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 describe('planManifest', () => {
   it('creates a minimal Codex-only, source-attributed manifest pinned to the reviewed commit', () => {
@@ -311,5 +311,16 @@ describe.skipIf(process.platform !== 'linux')('readLocalSource', () => {
     const files: Record<string, string> = { [notes]: 'x' };
     for (let index = 0; index < 205; index += 1) files[`.apm/skills/notes/f${index}.md`] = 'x';
     expect(() => readLocalSource(repository(files))).toThrow(/more than 200 entries/);
+  });
+});
+
+describe.skipIf(process.platform !== 'linux')('planPackInstall prerequisites (#249 F2)', () => {
+  it('names planning, not preview, when APM or bubblewrap is missing, and changes nothing', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'cc-plan-tools-')); roots.push(root);
+    const repository = join(root, 'repo'); const bin = join(root, 'bin');
+    mkdirSync(repository); mkdirSync(bin);
+    vi.stubEnv('PATH', bin);
+    await expect(planPackInstall(repository, github)).rejects.toThrow(`Planning a pack install requires APM ${SUPPORTED_APM_VERSION} and bubblewrap on absolute PATH entries.`);
+    expect(readMetadata(repository)).toEqual({ 'apm.yml': undefined, 'apm.lock.yaml': undefined, '.gitignore': undefined });
   });
 });

@@ -152,10 +152,14 @@ holds is shared. Code Conductor itself sends nothing anywhere.
 
 Reads reuse the established descriptor-bound reader: regular single-link files,
 canonical scope, no symlink traversal and Linux descriptor-location verification.
+`sources` and `edges` are required lists; write `sources: []` or `edges: []` when a
+note has none. A note whose `code_conductor` metadata breaks one of these format
+rules is excluded, and the diagnostic names its vault-relative path and the rule
+(for example, "project/note.md was excluded: code_conductor.edges must be a list of
+at most 32 edges; write edges: [] when there are none."); no note content is shown.
 Hidden/sensitive path components, configured private run-store descendants,
-credential-shaped content, malformed or tagged YAML and unsupported metadata are
-excluded with generic diagnostics. No parser snippets or credential values are
-logged. Click-time changes require refreshing the selection.
+credential-shaped content, and malformed or tagged YAML are excluded with generic
+diagnostics. No parser snippets or credential values are logged. Click-time changes require refreshing the selection.
 
 Limits: 200 Markdown files, 400 traversed entries, depth 8, 64 KiB per read,
 4 MiB total charged read budget, 8 KiB frontmatter, and 32 sources/edges per note.

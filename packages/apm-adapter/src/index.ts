@@ -90,7 +90,7 @@ export {
 } from './inventory.js';
 
 export { PREVIEW_PACKS, PLAN_TARGETS, previewPacks, comparePackProjections, auditRepositoryReadOnly, type PlanTarget, type PreviewPack, type ProjectionPreview, type ProjectionChange } from './projection-preview.js';
-export { savePlan, readSavedPlan, listSavedPlans, planReviewMarkdown, planStoreDirectory, PLAN_STORE_LIMIT, type SavedPlanSummary } from './install-plan-store.js';
+export { savePlan, readSavedPlan, listSavedPlans, planOutdated, planReviewMarkdown, planStoreDirectory, PLAN_STORE_LIMIT, type SavedPlanSummary } from './install-plan-store.js';
 export { applyPackInstall, PlanRefusal, type InstallApplication, type AppliedFile, type ApplyOptions } from './install-apply.js';
 export { planPackInstall, planManifest, assemblePlan, readMetadata, readLocalSource, localSourceFiles, declaredPacks, manifestTargets, ManifestRefusal, METADATA_FILES, INSTALL_ACTIONS, type InstallAction, type InstallPlan, type MetadataChange, type MetadataFile, type DeclaredPack, type PlannedChange, type LocalSourceFile } from './install-plan.js';
 
