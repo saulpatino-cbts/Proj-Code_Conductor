@@ -75,6 +75,11 @@
         "icon": "$(add)"
       },
       {
+        "command": "codeConductor.replanRun",
+        "title": "Architect Code Conductor: Re-plan from This Run's Objective",
+        "icon": "$(refresh)"
+      },
+      {
         "command": "codeConductor.openDecisions",
         "title": "Architect Code Conductor: Open Decision Register",
         "icon": "$(book)"
@@ -267,6 +272,10 @@
       "commandPalette": [
         {
           "command": "codeConductor.nextActions",
+          "when": "false"
+        },
+        {
+          "command": "codeConductor.replanRun",
           "when": "false"
         },
         {

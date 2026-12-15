@@ -57,7 +57,7 @@ export function runSummaryMarkdown(manifest: RunManifest, actions: readonly Next
     '',
     ...(manifest.task.constraints?.length ? manifest.task.constraints.map((item) => `- ${p(item)}`) : ['Not recorded.']),
     '',
-    'Re-plan through the supported CLI/configuration when the objective, risk or selection needs changing; this read-only summary does not alter an assignment.',
+    'To change the objective, risk or selection, use **Re-plan from this objective** on the run in Runs (it plans only, after you review the recorded objective) or `ccon run` without `--execute`; this read-only summary does not alter an assignment.',
     '',
   ];
   if (snapshot?.checks.state === 'recorded') {

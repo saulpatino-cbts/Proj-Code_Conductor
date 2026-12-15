@@ -312,6 +312,7 @@ function runNode(runId: string): Node {
       command: { command: 'codeConductor.performAction', title: 'Do this', arguments: [runId, index, actionKey(action)] },
     });
   });
+  children.push({ label: 'Re-plan from this objective', description: 'plans only · nothing is executed', icon: 'refresh', tooltip: 'Plan a new run from this run\'s recorded objective, risk and specializations, after you review them. Like Plan a Task, it only records a plan; executing it still needs a fresh approval in a terminal.', command: { command: 'codeConductor.replanRun', title: 'Re-plan from this objective', arguments: [runId] } });
   return {
     label: runTitle(manifest),
     description: `${printable(decision, 40)} · ${runStartedAt(runId).slice(5, 16)}`,
@@ -1565,6 +1566,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     // appears in Runs with its assignments and next actions. Nothing is executed and the
     // repository is not changed.
     await runCli(context, r, ['run', '--repo', '.', '--risk', risk.label, '--objective', objective], 'Architect Code Conductor Plan');
+    await refreshViews();
+  }));
+  // Re-plan (#252): a dry `ccon run` from a run's recorded objective, reviewed first. It plans only, like Plan a Task.
+  context.subscriptions.push(vscode.commands.registerCommand('codeConductor.replanRun', async (runId: unknown) => {
+    const r = await requireRoot(); if (!r) return;
+    const manifest = typeof runId === 'string' ? storedManifest(runId) : undefined;
+    if (!manifest || !sameRepository(manifest.task.repository, r)) { await vscode.window.showWarningMessage('This run is not recorded for the selected repository, so it cannot be planned again here. Nothing was planned.'); return; }
+    const specializations = manifest.task.specializations ?? [];
+    if (specializations.some((value) => !/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(value))) { await vscode.window.showWarningMessage('This run records a specialization that is not a plain name, so it cannot be passed on. Use Plan a Task instead. Nothing was planned.'); return; }
+    // The recorded objective is shown for review and can be edited; an imported run's text is someone else's words.
+    const objective = (await vscode.window.showInputBox({ prompt: `Plan again from run ${printable(manifest.runId, 80)}. Review the recorded objective; nothing is executed.`, value: printable(manifest.task.objective, 2000, false), ignoreFocusOut: true, validateInput: (value) => value.trim() ? undefined : 'Describe the task in words; spaces alone are not a task.' }))?.trim(); if (!objective) return;
+    const recordedRisk = ['R0', 'R1', 'R2', 'R3', 'R4'].includes(manifest.task.risk) ? manifest.task.risk : undefined;
+    const risk = await vscode.window.showQuickPick(['R0', 'R1', 'R2', 'R3', 'R4'].map((label) => ({ label, description: label === recordedRisk ? 'recorded for this run' : '' })).sort((a, b) => Number(b.label === recordedRisk) - Number(a.label === recordedRisk)), { placeHolder: `Risk class${specializations.length ? ` · specializations kept: ${specializations.join(', ')}` : ''}`, ignoreFocusOut: true }); if (!risk) return;
+    if (r !== root()) { await vscode.window.showWarningMessage('Repository selection changed. Start planning again for the selected repository.'); return; }
+    await runCli(context, r, ['run', '--repo', '.', '--risk', risk.label, '--objective', objective, ...(specializations.length ? ['--specializations', specializations.join(',')] : [])], 'Architect Code Conductor Re-plan');
     await refreshViews();
   }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.nextActions', async (runId: unknown) => showNextActions(context, runId)));
