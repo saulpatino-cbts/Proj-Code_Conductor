@@ -99,18 +99,35 @@ None of these breaks a safety property; each is recorded for the owner.
   1 excluded/unavailable items", which does not say which rule failed. With `edges: []`
   added, step 6 passed.
 
-- **F5. Audit runs on an unsupported host.** #249 asks that an unsupported host shows
-  its explanation and starts no APM process. Preview, plan and apply meet that (step 16),
-  but **Audit Packs** has no host gate: on the `serve-web` window it ran `apm audit` in
-  the sandbox, on the machine that holds the repository. The docs restrict only preview,
-  plan and apply to local Linux or WSL ([APM workflows](../APM-WORKFLOWS.md)), and the
-  audit is read-only, so this may be intended; the owner decides whether to gate audit
-  or to narrow the #249 wording. Unlike F1–F4, this leaves one #249 criterion unmet as
-  written.
+- **F5. Audit ran on an unsupported host. Fixed in the same pull request.** #249 asks
+  that an unsupported host shows its explanation and starts no APM process. Preview,
+  plan and apply met that, but **Audit Packs** had no host gate: on the `serve-web`
+  window it ran `apm audit` in the sandbox, on the machine that holds the repository.
+  The owner chose to refuse it. The **Audit** row and command now use the same remote
+  check as preview (`remoteName` unset or `wsl`). Local macOS and Windows keep the
+  audit: there the CLI runs the native audit with the repository's own
+  `apm-policy.yml`, as documented. See [Rerun of step 16](#rerun-of-step-16-after-the-f5-fix).
 - **Note on the process log in step 16.** Once per server start, the log also showed
   `bwrap --version` before any command. A run that logged each caller's parent showed it
   came from VS Code's built-in Copilot runtime (`copilot-runtime --headless`), not from
   Code Conductor.
+
+## Rerun of step 16 after the F5 fix
+
+A new VSIX was built from this branch (`npm run build`, then the same packaging
+script). `ccon.js` is byte-identical to the first run; only `extension.js` changed.
+
+| File | SHA-256 |
+|---|---|
+| VSIX | `a093f61f1ff38d7b530c00f334aa3ce5f8de58ddf3b7ce3d564835713c56eb05` |
+| extension.js | `9516810c5b1082326a969005c73699211e487e3e07df7280b9d3e0e460ddb081` |
+| ccon.js | `5860ab294b8ad4862f19755d1b4f6cfc4b266662e5106f2b426c329d81aa126d` |
+
+| # | Step | Observed |
+|---|---|---|
+| 16a | `serve-web` window, trusted: rows | `Pack projection preview unavailable` and `Pack install unavailable`, each `requires a local or WSL workspace`; **Audit** `no current passing audit · requires a local or WSL workspace`, with no command. |
+| 16b | The palette commands | **Preview Pack Projections**, **Plan Pack Install** and **Apply a Saved Pack Install Plan** as before. **Audit Packs** showed "Pack audit requires a trusted local or WSL workspace; this remote host is not supported. No APM process was started." No terminal opened. The process log held only the Copilot runtime's `bwrap --version` at server start. |
+| 16c | Local Linux window (the step 1–12 profile, new VSIX installed) | **Audit** `last passed 2026-12-15 · files unchanged · run explicitly`; **Audit Packs** ran the sandboxed audit, which `PASSED`. |
 
 ## Not covered
 

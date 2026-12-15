@@ -15,7 +15,7 @@ version is 0.40.0, coordinated with Agent Packs (ADR 0015 / D-077) and named onc
   remediate, and names the newest passing audit an apply recorded for this
   repository and whether its files changed since. A content comparison, not an audit.
 - **Audit Packs:** explicitly starts `ccon apm-audit .` in the selected trusted
-  workspace. The CLI checks the version. On local Linux or WSL with bubblewrap it
+  local or WSL workspace; any other remote is refused and starts nothing. The CLI checks the version. On local Linux or WSL with bubblewrap it
   then runs the audit an apply uses: the reviewed pack policy, the repository
   mounted read-only, output sanitized and bounded, and `PASSED` or `FAILED` with the
   output's SHA-256. A repository needs no `apm-policy.yml` for this. Without

@@ -179,8 +179,9 @@ remediate: restore it from version control, or plan Update or Remove, which bloc
 on modified files instead of overwriting them. This is a content comparison, not
 an audit.
 
-**Audit Packs** invokes `ccon apm-audit .` only on request in a trusted
-workspace. It requires APM 0.40.0 and resolves the executable from absolute PATH
+**Audit Packs** invokes `ccon apm-audit .` only on request in a trusted local or
+WSL workspace; on any other remote (SSH, Dev Containers, Codespaces, tunnels, the
+web server) the **Audit** row and the command say why and start nothing. It requires APM 0.40.0 and resolves the executable from absolute PATH
 entries only. On local Linux or WSL with bubblewrap it runs the same sandboxed
 audit an apply uses, with the reviewed pack policy and the repository mounted
 read-only, so a repository needs no `apm-policy.yml` of its own. Elsewhere it

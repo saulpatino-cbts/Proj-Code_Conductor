@@ -232,8 +232,8 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   on Linux with VS Code 1.150.0 on 2026-12-15: plan, review, apply and audit; drift and a
   blocked plan; Restricted Mode and a missing APM CLI each matched the docs and started no
   APM process. On an unsupported host (VS Code's web server, a non-WSL remote), preview,
-  plan and apply were refused with their explanation, but **Audit Packs** still ran APM's
-  audit, so that criterion is not met as written; the owner decides
+  plan and apply were refused with their explanation; **Audit Packs** still ran APM's
+  audit, and is now refused on such hosts too, rechecked live
   ([evidence](validation/2026-12-15-issue-249-vsix-pack-smoke.md)).
 - [#141](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/141):
   knowledge is now opt-in and off by default, and **Set Up Knowledge Vault** creates the

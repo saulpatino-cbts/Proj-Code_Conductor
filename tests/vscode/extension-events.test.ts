@@ -374,6 +374,39 @@ describe('extension task, evidence and knowledge events', () => {
     expect(host.tasks).toHaveLength(0);
     expect(host.pickOptions).toHaveLength(0);
   });
+  it('refuses the pack audit on remote hosts other than WSL, before asking for a repository (#249)', async () => {
+    const { run, state } = await setup(false); apmFound(state);
+    writeFileSync(join(run.task.repository, 'apm.yml'), 'targets: [codex]\ndependencies:\n  apm: []\n');
+    const vscode = await import('vscode');
+    const warn = vi.mocked(vscode.window.showWarningMessage);
+    const info = vi.mocked(vscode.window.showInformationMessage);
+    for (const remote of ['ssh-remote', 'dev-container', 'attached-container', 'codespaces', 'tunnel']) {
+      host.remoteName = remote;
+      await host.commands.get('codeConductor.refreshRuns')!();
+      const packs = host.trees.get('codeConductor.workstation').getChildren().map((item: any) => item.node).find((node: any) => node.label === 'Packs').children;
+      const audit = packs.find((node: any) => node.label === 'Audit');
+      expect(audit.description, remote).toMatch(/ · requires a local or WSL workspace$/);
+      expect(audit.tooltip, remote).toContain('The pack audit requires a local or WSL workspace. No APM process was started.');
+      expect(audit.command, remote).toBeUndefined();
+      warn.mockClear(); info.mockClear();
+      await host.commands.get('codeConductor.auditPacks')!();
+      expect(warn, remote).toHaveBeenCalledWith('Pack audit requires a trusted local or WSL workspace; this remote host is not supported. No APM process was started.');
+      expect(info, remote).not.toHaveBeenCalled();
+    }
+    expect(host.tasks).toHaveLength(0);
+    expect(host.pickOptions).toHaveLength(0);
+  });
+  it('offers the pack audit in a trusted local or WSL workspace with APM discovered', async () => {
+    const { run, state } = await setup(false); host.remoteName = 'wsl'; apmFound(state);
+    writeFileSync(join(run.task.repository, 'apm.yml'), 'targets: [codex]\ndependencies:\n  apm: []\n');
+    await host.commands.get('codeConductor.refreshRuns')!();
+    const packs = host.trees.get('codeConductor.workstation').getChildren().map((item: any) => item.node).find((node: any) => node.label === 'Packs').children;
+    expect(packs.find((node: any) => node.label === 'Audit')).toMatchObject({ description: expect.stringMatching(/ · run explicitly$/), command: { command: 'codeConductor.auditPacks' } });
+    host.remoteName = undefined;
+    await host.commands.get('codeConductor.refreshRuns')!();
+    const local = host.trees.get('codeConductor.workstation').getChildren().map((item: any) => item.node).find((node: any) => node.label === 'Packs').children;
+    expect(local.find((node: any) => node.label === 'Audit')).toMatchObject({ command: { command: 'codeConductor.auditPacks' } });
+  });
   it('blocks pack preview in Restricted Mode and on remote hosts other than WSL', async () => {
     await setup(false); host.trusted = false;
     await host.commands.get('codeConductor.previewPacks')!();
