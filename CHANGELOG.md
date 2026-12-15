@@ -4,7 +4,7 @@ All notable Code Conductor changes are recorded here. The project follows a pre-
 
 ## Unreleased
 
-- Log the live installed-VSIX smoke of the pack workflow (#249) on Linux with VS Code 1.150.0: plan, review, apply (code typed in the terminal) and audit; a hand-edited file shown as drift with its remediation and blocking a new plan; Restricted Mode and a missing APM CLI each showing their explanation and starting no APM process. An unsupported remote host was not run. Four minor findings are recorded for the owner ([evidence](docs/validation/2026-12-15-issue-249-vsix-pack-smoke.md)).
+- Log the live installed-VSIX smoke of the pack workflow (#249) on Linux with VS Code 1.150.0: plan, review, apply (code typed in the terminal) and audit; a hand-edited file shown as drift with its remediation and blocking a new plan; Restricted Mode and a missing APM CLI each showing their explanation and starting no APM process. On an unsupported host (VS Code's `serve-web`, a non-WSL remote), preview, plan and apply were refused with their explanation, but Audit Packs still ran APM's audit. Five findings are recorded for the owner ([evidence](docs/validation/2026-12-15-issue-249-vsix-pack-smoke.md)).
 
 - Add three sidebar tests for #253 in `tests/vscode/extension-events.test.ts`. The behaviour already existed; these tests pin it down:
   - an executed R2 run read from a stored manifest and results (builder, a challenger on another provider, and the validator). The test checks each role, dependency, provider and surface, outcome, finding and gate, and the complete row list, so no invented stage or action row can appear;

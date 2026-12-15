@@ -28,6 +28,13 @@ window through each acceptance criterion of #249.
   inside the sandbox cannot write the log, so it shows only the outer `bwrap` line.
 - **Repository:** a new Git repository holding only `apm.yml`, with
   `targets: [claude, codex]`, `apm: []` and `compilation: { source_attribution: true }`.
+- **Unsupported host (step 16):** the same VS Code commit served through its built-in
+  web server, `code serve-web` (server license accepted for this run), bound to
+  `127.0.0.1` with a connection token. The extension host runs in the server, so the
+  window is remote and not WSL, as with SSH, Dev Containers or Codespaces. The same
+  VSIX (same SHA-256) was installed into the server with `code-server
+  --install-extension`, and Playwright's Chromium drove the page. The repository was a
+  copy of the one from steps 1–12, with the pack applied.
 - **Driver:** Playwright's Electron launcher drove the window with the command palette,
   the **Workstation** tree, quick-pick rows, the modal's buttons, and keystrokes into
   the integrated terminal. Rows were read from the tree as shown. The driver scripts
@@ -68,7 +75,7 @@ The edit was then undone, and the rows returned to `files match the lock`.
 | 13 | Restricted Mode: an untrusted copy of the repository, new user-data folder | Status bar **Conductor: Restricted Mode**; Workstation showed one **Restricted Mode** row ("trust the workspace to discover clients"). From the palette, **Plan Pack Install**, **Apply a Saved Pack Install Plan** and **Preview Pack Projections** each showed "…requires a trusted local Linux or WSL workspace, APM 0.40.0 and bubblewrap.", and **Audit Packs** "Trust this workspace through VS Code before running Architect Code Conductor commands." No terminal opened. The process log stayed empty. |
 | 14 | APM missing from `PATH`, then **Refresh Local Discovery** | Rows `Pack projection preview unavailable · APM CLI unavailable or not discovered`, `Pack install unavailable · APM CLI unavailable or not discovered`, Audit `… · APM CLI not discovered`. No plan, apply or preview row was offered. |
 | 15 | The same commands from the palette, APM missing | **Audit Packs** started its task, which stopped with `ERROR apm.missing: APM executable must exist on an absolute PATH entry.` **Plan Pack Install** still offered its choices; choosing Add GitHub started the plan task, which stopped with "Preview requires APM 0.40.0 and bubblewrap on absolute PATH entries." The process log stayed empty. |
-| 16 | Unsupported host (a remote other than WSL) | **Not run.** See [Not covered](#not-covered). |
+| 16 | Unsupported host: the `serve-web` window, untrusted, then trusted | Untrusted: one **Restricted Mode** row, and the commands refused as in step 13. Trusted: the rows showed the pack `locked · 97758f943688 · files match the lock`, `Pack projection preview unavailable · requires a local or WSL workspace` and `Pack install unavailable · requires a local or WSL workspace`. From the palette, **Preview Pack Projections**, **Plan Pack Install** and **Apply a Saved Pack Install Plan** each showed "…requires a trusted local Linux or WSL workspace, APM 0.40.0 and bubblewrap.", opened no terminal and started no APM process. **Audit Packs** is not gated: its row was offered (`run explicitly`), and the command opened its task and ran APM in the bubblewrap sandbox (`apm --version`, then `apm audit --ci … --no-fail-fast`). See F5. **Inspect Pack Provenance** opened without starting APM. |
 
 ## Findings
 
@@ -92,13 +99,24 @@ None of these breaks a safety property; each is recorded for the owner.
   1 excluded/unavailable items", which does not say which rule failed. With `edges: []`
   added, step 6 passed.
 
+- **F5. Audit runs on an unsupported host.** #249 asks that an unsupported host shows
+  its explanation and starts no APM process. Preview, plan and apply meet that (step 16),
+  but **Audit Packs** has no host gate: on the `serve-web` window it ran `apm audit` in
+  the sandbox, on the machine that holds the repository. The docs restrict only preview,
+  plan and apply to local Linux or WSL ([APM workflows](../APM-WORKFLOWS.md)), and the
+  audit is read-only, so this may be intended; the owner decides whether to gate audit
+  or to narrow the #249 wording. Unlike F1–F4, this leaves one #249 criterion unmet as
+  written.
+- **Note on the process log in step 16.** Once per server start, the log also showed
+  `bwrap --version` before any command. A run that logged each caller's parent showed it
+  came from VS Code's built-in Copilot runtime (`copilot-runtime --headless`), not from
+  Code Conductor.
+
 ## Not covered
 
-- **An unsupported host.** #249 asks that an unsupported host shows its explanation and
-  starts no APM process. Here, that needs a VS Code window whose extension host is remote
-  and not WSL (SSH, Dev Containers, Codespaces or a web server). None was set up in this
-  run. The gate (`packHostSupported`, `remoteName` unset or `wsl`) is covered by the
-  mocked VS Code tests only.
+- **Other unsupported hosts.** Step 16 used VS Code's web server. SSH, Dev Containers,
+  Codespaces and tunnels were not run; the same `packHostSupported` gate (`remoteName`
+  unset or `wsl`) decides for them.
 - Windows with WSL, macOS, and screen readers (Orca was covered in the
   [2026-12-10 run](2026-12-10-vscode-pack-apply-clickthrough.md#screen-reader-orca)).
 - **Open in Obsidian** was offered on the note but not chosen: Obsidian is not installed here.
