@@ -79,7 +79,7 @@ The edit was then undone, and the rows returned to `files match the lock`.
 
 ## Findings
 
-None of these breaks a safety property; each is recorded for the owner.
+None of these breaks a safety property. F5 was fixed with the record; F1–F4 were fixed the same day in a follow-up change (see [Fixes for F1–F4](#fixes-for-f1f4)).
 
 - **F1. An applied plan still counts as applicable.** After step 3, **Apply a saved
   plan** still showed `1 applicable` for the plan just applied. Choosing it is refused:
@@ -128,6 +128,35 @@ script). `ccon.js` is byte-identical to the first run; only `extension.js` chang
 | 16a | `serve-web` window, trusted: rows | `Pack projection preview unavailable` and `Pack install unavailable`, each `requires a local or WSL workspace`; **Audit** `no current passing audit · requires a local or WSL workspace`, with no command. |
 | 16b | The palette commands | **Preview Pack Projections**, **Plan Pack Install** and **Apply a Saved Pack Install Plan** as before. **Audit Packs** showed "Pack audit requires a trusted local or WSL workspace; this remote host is not supported. No APM process was started." No terminal opened. The process log held only the Copilot runtime's `bwrap --version` at server start. |
 | 16c | Local Linux window (the step 1–12 profile, new VSIX installed) | **Audit** `last passed 2026-12-15 · files unchanged · run explicitly`; **Audit Packs** ran the sandboxed audit, which `PASSED`. |
+
+## Fixes for F1–F4
+
+Made after this run, with unit and VS Code host tests. F1 and F3 were then rechecked live
+in the step 1–12 window with a VSIX built from the fix (SHA-256
+`b42883b5712250752362cee4cd056d5c526f64931ccd3941720d472f6ca8e7b9`): with the applied Add
+plan and the blocked Remove plan saved, **Apply a saved plan** read
+`0 applicable · 1 blocked · 1 outdated`, and choosing the Add plan opened its review and
+stopped with the outdated message. With APM removed from `PATH` and discovery refreshed,
+all four palette commands showed the not-discovered message, opened no terminal and
+started no APM process (the process log stayed empty). F2 and F4 were not rechecked live.
+
+- **F1.** A saved plan whose `apm.yml`, `apm.lock.yaml` or `.gitignore` no longer has the
+  bytes it was computed against is counted as **outdated**, not applicable. The plan's
+  digest covers those hashes, so `--apply` would refuse it anyway. **Apply a saved plan**
+  reads `N applicable · N blocked · N outdated`, the picker marks the plan
+  `outdated · APM files changed since it was planned`, and choosing it stops after its
+  review with "Plan again; nothing was written."
+- **F2.** Planning with APM or bubblewrap missing now says "Planning a pack install
+  requires APM 0.40.0 and bubblewrap on absolute PATH entries."
+- **F3.** When cached discovery did not find APM, **Preview Pack Projections**, **Plan
+  Pack Install**, **Apply a Saved Pack Install Plan** and **Audit Packs** refuse from the
+  palette before any terminal opens: "The APM CLI was not discovered. Install APM 0.40.0,
+  then run Refresh Local Discovery." Restricted Mode keeps its own message.
+- **F4.** A note excluded for its `code_conductor` format is named with the rule it
+  breaks, for example "project/note.md was excluded: code_conductor.edges must be a list
+  of at most 32 edges; write edges: [] when there are none." The no-matching-notes
+  message shows up to two such reasons. Sensitive and out-of-scope exclusions stay
+  generic.
 
 ## Not covered
 

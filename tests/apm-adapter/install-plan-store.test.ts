@@ -3,7 +3,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { lineDiff, listSavedPlans, PLAN_STORE_LIMIT, planReviewMarkdown, readSavedPlan, savePlan } from '../../packages/apm-adapter/src/install-plan-store.js';
+import { lineDiff, listSavedPlans, PLAN_STORE_LIMIT, planOutdated, planReviewMarkdown, readSavedPlan, savePlan } from '../../packages/apm-adapter/src/install-plan-store.js';
 import type { InstallPlan } from '../../packages/apm-adapter/src/install-plan.js';
 import { reference } from '../../packages/apm-adapter/src/projection-preview.js';
 
@@ -202,5 +202,41 @@ describe('planReviewMarkdown', () => {
     const text = planReviewMarkdown(plan(hex(1), '/repo', { blocked: ['a\\|b'] }));
     expect(text).toContain('- a\\\\\\|b');
     expect(text).not.toContain('- a\\|b');
+  });
+});
+
+describe('planOutdated (#249 F1)', () => {
+  const now = (manifest?: string, lock?: string, ignore?: string) => ({ 'apm.yml': manifest && sha(manifest), 'apm.lock.yaml': lock && sha(lock), '.gitignore': ignore && sha(ignore) });
+  const computed = (overrides: Partial<InstallPlan> = {}) => plan(hex(9), '/repo', { metadata: [
+    { path: 'apm.yml', operation: 'replace', beforeSha256: sha('m1'), afterSha256: sha('m2'), after: 'm2' },
+    { path: 'apm.lock.yaml', operation: 'add', afterSha256: sha('l2'), after: 'l2' },
+  ], ...overrides });
+  it('is current while apm.yml, apm.lock.yaml and .gitignore still have the bytes it was computed against', () => {
+    expect(planOutdated(computed(), now('m1'))).toBe(false);
+  });
+  it('is outdated once the plan was applied: the files now hold its result', () => {
+    expect(planOutdated(computed(), now('m2', 'l2'))).toBe(true);
+  });
+  it('is outdated when any metadata file changed, appeared or went away', () => {
+    expect(planOutdated(computed(), now('edited'))).toBe(true);
+    expect(planOutdated(computed(), now(undefined))).toBe(true);
+    expect(planOutdated(computed(), now('m1', 'other lock'))).toBe(true);
+    expect(planOutdated(computed(), now('m1', undefined, 'node_modules\n'))).toBe(true);
+  });
+  it('claims nothing about a file a blocked plan has no entry for', () => {
+    expect(planOutdated(computed({ blocked: ['APM did not produce .gitignore in staging.'] }), now('m1', undefined, 'x'))).toBe(false);
+  });
+});
+
+describe.skipIf(process.platform !== 'linux')('saved plan summaries against the repository (#249 F1)', () => {
+  it('marks a saved plan outdated after its repository metadata changed, and current before', () => {
+    const directory = store();
+    const repository = mkdtempSync(join(tmpdir(), 'cc-plan-repo-')); roots.push(repository);
+    writeFileSync(join(repository, 'apm.yml'), 'm1');
+    const value = plan(hex(10), repository, { metadata: [{ path: 'apm.yml', operation: 'replace', beforeSha256: sha('m1'), afterSha256: sha('m2'), after: 'm2' }] });
+    savePlan(value, directory);
+    expect(listSavedPlans(repository, directory)[0]).toMatchObject({ digest: value.digest, outdated: false });
+    writeFileSync(join(repository, 'apm.yml'), 'm2');
+    expect(listSavedPlans(repository, directory)[0]).toMatchObject({ digest: value.digest, outdated: true });
   });
 });

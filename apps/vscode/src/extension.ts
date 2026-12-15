@@ -405,10 +405,12 @@ function packHostSupported(): boolean { return !vscode.env.remoteName || vscode.
 function packInstallNodes(root: string, unavailable: string | undefined): Node[] {
   if (unavailable) return [{ label: 'Pack install unavailable', description: unavailable, tooltip: `Planning and applying a pack install ${unavailable}. No APM process was started.`, icon: 'info' }];
   const plans = savedPlans(root);
-  const applicable = plans.filter((plan) => !plan.blocked).length;
+  const applicable = plans.filter((plan) => !plan.blocked && !plan.outdated).length;
+  const blocked = plans.filter((plan) => plan.blocked).length;
+  const outdated = plans.filter((plan) => !plan.blocked && plan.outdated).length;
   return [
     { label: 'Plan pack install', description: 'add · update · remove · read-only', tooltip: `APM computes, in private staging, the exact apm.yml, apm.lock.yaml, .gitignore and projected files, for every target apm.yml declares (Codex for a new apm.yml), that adding, updating or removing one reviewed pack would write. Repository files are unchanged and nothing is approved. Requires APM ${SUPPORTED_APM_VERSION} and bubblewrap.`, icon: 'list-ordered', command: { command: 'codeConductor.planPackInstall', title: 'Plan pack install' } },
-    { label: 'Apply a saved plan', description: plans.length ? `${applicable} applicable · ${plans.length - applicable} blocked` : 'no saved plan', tooltip: plans.length ? 'Review a saved plan, then continue in a terminal. The plan is recomputed and must match; you approve there by typing a confirmation code. Nothing is written before that approval.' : 'Plan a pack install first.', icon: 'cloud-download', ...(plans.length ? { command: { command: 'codeConductor.applyPackInstall', title: 'Apply a saved pack install plan' } } : {}) },
+    { label: 'Apply a saved plan', description: plans.length ? `${applicable} applicable · ${blocked} blocked${outdated ? ` · ${outdated} outdated` : ''}` : 'no saved plan', tooltip: plans.length ? `Review a saved plan, then continue in a terminal. The plan is recomputed and must match; you approve there by typing a confirmation code. Nothing is written before that approval.${outdated ? ' An outdated plan was computed against an apm.yml, apm.lock.yaml or .gitignore that has since changed (for example, it was applied); plan again.' : ''}` : 'Plan a pack install first.', icon: 'cloud-download', ...(plans.length ? { command: { command: 'codeConductor.applyPackInstall', title: 'Apply a saved pack install plan' } } : {}) },
   ];
 }
 
@@ -1314,7 +1316,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       const index = indexVault(connection, knowledgeCache);
       const notes = typeof sourceKey === 'string' ? notesForSource(index, sourceKey)
         : runId === undefined ? index.notes : index.notes.filter((note) => note.sources.some((source) => source.kind === 'run' && source.id === runId));
-      if (!notes.length) { await vscode.window.showInformationMessage(`No matching knowledge notes. ${index.limited ? 'Scan limit reached; narrow the folder.' : 'Only valid metadata for the selected repository is indexed.'} ${index.diagnostics.length} excluded/unavailable items.`); return; }
+      // Name up to two distinct reasons, so a note excluded by its format says which rule it breaks.
+      const reasons = [...new Set(index.diagnostics)].slice(0, 2).map((reason) => printable(reason, 300, false)).join(' ');
+      if (!notes.length) { await vscode.window.showInformationMessage(`No matching knowledge notes. ${index.limited ? 'Scan limit reached; narrow the folder.' : 'Only valid metadata for the selected repository is indexed.'} ${index.diagnostics.length} excluded/unavailable items${reasons ? `: ${reasons}` : '.'}`); return; }
       const selected = await vscode.window.showQuickPick(notes.map((note) => ({ label: printable(note.title, 100, false), description: `${note.kind} · ${note.sources.map((source) => source.state).join(', ') || 'no verified source'}`, detail: `${note.id}: ${note.edges.map((edge) => `${edge.kind} ${edge.target} (source ${edge.state})`).join('; ') || 'No declared edges'}`, note })), { placeHolder: `Local knowledge: ${notes.length} notes; ${index.diagnostics.length} excluded/unavailable items${index.limited ? ' · scan limited' : ''}`, matchOnDetail: true });
       if (!selected || !knowledgeEnabled()) return;
       const relations = relatedKnowledgeNotes(index, selected.note);
@@ -1464,9 +1468,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     catch { await vscode.window.showWarningMessage('Orchestrator setup could not complete. Saved answers were not replaced by an invalid draft. Reopen setup to retry.'); }
     finally { interviewOpen = false; }
   }));
+  // The palette offers what the rows hide, so the pack commands check the same cached discovery and refuse before any terminal opens.
+  const apmMissing = async (): Promise<boolean> => {
+    if (context.workspaceState.get<LocalDiscovery>(STARTUP_DISCOVERY_KEY)?.commands.apm === true) return false;
+    await vscode.window.showWarningMessage(`The APM CLI was not discovered. Install APM ${SUPPORTED_APM_VERSION}, then run Refresh Local Discovery. No APM process was started.`);
+    return true;
+  };
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.previewPacks', async () => {
     const r = await requireRoot(); if (!r) return;
     if (!vscode.workspace.isTrusted || !packHostSupported() || process.platform !== 'linux') { await vscode.window.showWarningMessage(`Pack preview requires a trusted local Linux or WSL workspace, APM ${SUPPORTED_APM_VERSION} and bubblewrap.`); return; }
+    if (await apmMissing()) return;
     const selected = await vscode.window.showQuickPick([
       { label: 'TypeScript distinguished engineer', pack: 'typescript-distinguished-engineer-pack', description: `Reviewed mirror · ${REVIEWED_PACK_PINS['typescript-distinguished-engineer-pack'].slice(0, 12)} · Codex projections` },
       { label: 'GitHub expert engineer', pack: 'github-expert-engineer-pack', description: `Reviewed mirror · ${REVIEWED_PACK_PINS['github-expert-engineer-pack'].slice(0, 12)} · Codex projections` },
@@ -1478,6 +1489,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.planPackInstall', async () => {
     const r = packInstallHost();
     if (!r) { await vscode.window.showWarningMessage(`Planning a pack install requires a trusted local Linux or WSL workspace, APM ${SUPPORTED_APM_VERSION} and bubblewrap.`); return; }
+    if (await apmMissing()) return;
     const options = packPlanChoices(r);
     if ('refusal' in options) { await vscode.window.showWarningMessage(`Cannot plan a pack change for this repository: ${printable(options.refusal, 300, false)} No repository files were changed.`); return; }
     const picked = await vscode.window.showQuickPick(options.choices, { title: 'Plan adding, updating or removing one reviewed pack; repository files stay unchanged', ignoreFocusOut: true });
@@ -1488,11 +1500,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.applyPackInstall', async () => {
     const r = packInstallHost();
     if (!r) { await vscode.window.showWarningMessage(`Applying a pack install requires a trusted local Linux or WSL workspace, APM ${SUPPORTED_APM_VERSION} and bubblewrap.`); return; }
+    if (await apmMissing()) return;
     const plans = savedPlans(r);
     if (!plans.length) { await vscode.window.showInformationMessage('No saved plan for this repository. Run Plan pack install first.'); return; }
     const picked = await vscode.window.showQuickPick(plans.map((plan) => ({
-      label: `${plan.blocked ? '$(warning) ' : ''}${ACTION_VERB[plan.action]} ${printable(plan.name, 80, false)}`,
-      description: plan.blocked ? `blocked · ${plan.blocked} conflict(s)` : `${plan.counts.add} add · ${plan.counts.replace} replace · ${plan.counts.remove} remove`,
+      label: `${plan.blocked || plan.outdated ? '$(warning) ' : ''}${ACTION_VERB[plan.action]} ${printable(plan.name, 80, false)}`,
+      description: plan.blocked ? `blocked · ${plan.blocked} conflict(s)` : plan.outdated ? 'outdated · APM files changed since it was planned' : `${plan.counts.add} add · ${plan.counts.replace} replace · ${plan.counts.remove} remove`,
       detail: `Plan ${plan.digest.slice(0, 16)}… computed ${plan.savedAt}`,
       plan,
     })), { title: 'Choose a saved plan to review and apply', ignoreFocusOut: true });
@@ -1504,6 +1517,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     if (!shown || shown.plan.repository !== plan.repository) { await vscode.window.showWarningMessage('This saved plan changed or was removed after you chose it, so its review cannot be shown. Plan again.'); return; }
     const pack = isReviewedPack(plan.name) ? plan.name : undefined;
     if (plan.blocked || !pack) { await vscode.window.showWarningMessage(plan.blocked ? 'This plan is blocked by conflicting files and cannot be applied. Resolve them, then plan again.' : 'This plan is not for a reviewed pack and cannot be applied.'); return; }
+    if (plan.outdated) { await vscode.window.showWarningMessage('This plan is outdated: apm.yml, apm.lock.yaml or .gitignore changed since it was computed (for example, it was already applied), so applying would be refused. Plan again; nothing was written.'); return; }
     const choice = await vscode.window.showWarningMessage(`Apply plan ${plan.digest.slice(0, 12)}: ${ACTION_VERB[plan.action].toLowerCase()} ${pack}?`, {
       modal: true,
       detail: 'A terminal opens. Architect Code Conductor recomputes the plan with APM, refuses if it no longer matches this digest, and asks you there to type a confirmation code. Nothing is written before you approve in that terminal; continuing here is not approval.',
@@ -1514,7 +1528,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.auditPacks', async () => {
     // Restricted Mode is refused by requireRoot/runCli with the trust message; the host check comes first so a remote is refused before any repository prompt.
     if (!packHostSupported()) { await vscode.window.showWarningMessage('Pack audit requires a trusted local or WSL workspace; this remote host is not supported. No APM process was started.'); return; }
-    const r = await requireRoot(); if (r) await runCli(context, r, ['apm-audit', '.'], 'Architect Code Conductor APM Audit');
+    const r = await requireRoot(); if (!r) return;
+    // Restricted Mode keeps its trust message; runCli refuses it before a terminal opens.
+    if (vscode.workspace.isTrusted && await apmMissing()) return;
+    await runCli(context, r, ['apm-audit', '.'], 'Architect Code Conductor APM Audit');
   }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.doctor', async () => { const r = await requireRoot(); if (r) await runCli(context, r, ['doctor', '.'], 'Architect Code Conductor Doctor'); }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.validate', async () => { const r = await requireRoot(); if (r) await runCli(context, r, ['workspace-validate', '.'], 'Architect Code Conductor Validate'); }));

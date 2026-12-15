@@ -306,7 +306,7 @@ export async function planPackInstall(repository: string, pack: PreviewPack, act
   if (before['.gitignore'] !== undefined) files['.gitignore'] = before['.gitignore'];
   const keepLock = keepsEmptyLock(root, planned.packs, before, local);
   if (keepLock) files['apm.lock.yaml'] = before['apm.lock.yaml']!;
-  const staged = await stagedNativeInstall(root, planned.packs, files, METADATA_FILES, previous, true, planned.targets);
+  const staged = await stagedNativeInstall(root, planned.packs, files, METADATA_FILES, previous, true, planned.targets, 'Planning a pack install');
   if (keepLock && staged.captured['apm.lock.yaml'] === undefined) throw new Error('APM did not keep the empty lock in staging; no repository files were changed.');
   // Refuse a plan computed against metadata that changed while APM ran.
   const after = readMetadata(root);

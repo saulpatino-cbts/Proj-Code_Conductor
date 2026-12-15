@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { conductorHome } from '@code-conductor/core/home';
 import { readCheckedFile } from '@code-conductor/context-optimizer/checked-read';
-import { INSTALL_ACTIONS, type InstallAction, type InstallPlan } from './install-plan.js';
+import { INSTALL_ACTIONS, METADATA_FILES, readMetadata, type InstallAction, type InstallPlan, type MetadataFile } from './install-plan.js';
 import { LOCAL_SOURCE, planTargets, PREVIEW_PACKS, type PreviewPack } from './projection-preview.js';
 
 /**
@@ -27,7 +27,24 @@ export interface SavedPlanSummary {
   savedAt: string;
   counts: { add: number; replace: number; remove: number; unchanged: number };
   blocked: number;
+  /**
+   * The repository's apm.yml, apm.lock.yaml or .gitignore no longer has the bytes the plan was computed
+   * against (for example, because the plan was applied). The digest covers those hashes, so `--apply`
+   * would refuse it; plan again. False when the metadata cannot be read: then nothing is claimed.
+   */
+  outdated: boolean;
   path: string;
+}
+
+const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+/** Whether the metadata a plan was computed against differs from `current` (hashes; undefined = absent). */
+export function planOutdated(plan: InstallPlan, current: Readonly<Record<MetadataFile, string | undefined>>): boolean {
+  return METADATA_FILES.some((path) => {
+    const entry = plan.metadata.find((change) => change.path === path);
+    // No entry: the file was absent before and after. A blocked plan may omit an entry it could not compute, so it claims nothing.
+    if (!entry) return !plan.blocked.length && current[path] !== undefined;
+    return entry.beforeSha256 !== current[path];
+  });
 }
 
 /** Write `<digest>.json` (0600, directory 0700) and keep only the newest `PLAN_STORE_LIMIT` plans. */
@@ -82,6 +99,14 @@ export function listSavedPlans(repository: string, directory = planStoreDirector
     .sort((a, b) => b.stat!.mtimeMs - a.stat!.mtimeMs)
     .slice(0, PLAN_STORE_LIMIT);
   const summaries: SavedPlanSummary[] = [];
+  // Hashes of the repository's metadata now, read once and only when a plan for it is found; null when unreadable.
+  let current: Record<MetadataFile, string | undefined> | null | undefined;
+  const metadataNow = () => {
+    if (current === undefined) {
+      try { const text = readMetadata(repository); current = Object.fromEntries(METADATA_FILES.map((path) => [path, text[path] === undefined ? undefined : sha256(text[path]!)])) as Record<MetadataFile, string | undefined>; } catch { current = null; }
+    }
+    return current;
+  };
   let bytes = 0;
   for (const { name, stat } of files) {
     const digest = name.replace(/\.json$/, '');
@@ -93,7 +118,7 @@ export function listSavedPlans(repository: string, directory = planStoreDirector
     if (!saved || saved.plan.repository !== repository) continue;
     const counts = { add: 0, replace: 0, remove: 0, unchanged: 0 };
     for (const change of [...saved.plan.metadata, ...saved.plan.projections]) if (change.operation in counts) counts[change.operation as keyof typeof counts] += 1;
-    summaries.push({ digest, repository, action: saved.plan.action, name: saved.plan.name, pack: saved.plan.pack, savedAt: saved.savedAt, counts, blocked: saved.plan.blocked.length, path: join(directory, name) });
+    summaries.push({ digest, repository, action: saved.plan.action, name: saved.plan.name, pack: saved.plan.pack, savedAt: saved.savedAt, counts, blocked: saved.plan.blocked.length, outdated: ((now) => now ? planOutdated(saved.plan, now) : false)(metadataNow()), path: join(directory, name) });
   }
   return summaries.sort((a, b) => (a.savedAt < b.savedAt ? 1 : a.savedAt > b.savedAt ? -1 : 0));
 }

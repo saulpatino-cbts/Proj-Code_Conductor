@@ -48,8 +48,11 @@ terminal all run inside the WSL distribution, so install APM 0.40.0 and bubblewr
 there. Every other remote (SSH, Dev Containers, Codespaces, tunnels) and VS Code on
 Windows or macOS without WSL are refused, and the tree says why.
 - **Apply a Saved Plan:** choose one of this repository's saved plans; its review
-  opens, a blocked plan stops there, and an applicable one asks you to continue in a
-  terminal. That task runs `ccon apm-install --apply <digest>` with the plan's action, which recomputes the
+  opens, a blocked plan stops there, an outdated one stops there too, and an
+  applicable one asks you to continue in a terminal. A plan is **outdated** when
+  `apm.yml`, `apm.lock.yaml` or `.gitignore` no longer has the bytes it was computed
+  against, for example because it was applied; its digest covers those bytes, so
+  applying it would be refused. The row counts applicable, blocked and outdated plans. That task runs `ccon apm-install --apply <digest>` with the plan's action, which recomputes the
   plan and asks you in that terminal to type a confirmation code. Continuing in
   VS Code is not approval, and VS Code never answers the prompt. When the
   repository already holds exactly what the plan would write, apply says

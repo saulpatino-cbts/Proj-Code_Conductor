@@ -117,8 +117,9 @@ async function setup(withStart: boolean, beforeActivate?: (repository: string) =
 /** The bundled-CLI arguments a launched task runs (decoded from the bootstrap payload). */
 function cliArgs(task: any): string[] { return (JSON.parse(Buffer.from(task.execution.args.at(-1), 'base64url').toString('utf8')) as { args: string[] }).args.slice(1); }
 /** A saved plan whose digest is real (the store rejects any other); `label` keeps otherwise identical plans distinct. */
-function installPlan(repository: string, pack: 'github-expert-engineer-pack' | 'typescript-distinguished-engineer-pack', label: string, blocked: string[] = [], action: InstallPlan['action'] = 'add'): InstallPlan {
-  const content = { repository: realpathSync(repository), targets: ['codex'], apmVersion: '0.40.0', action, name: pack, pack: reference(pack), packs: [reference(pack)], metadata: [{ path: 'apm.yml', operation: 'add', afterSha256: 'a'.repeat(64), after: 'name: repository\n' }], projections: [{ path: '.agents/skills/x/SKILL.md', operation: 'add', afterSha256: 'b'.repeat(64), after: '# x\n' }], blocked, audit: { status: 0, outputSha256: createHash('sha256').update(label).digest('hex') }, scope: 'staged-install-plan' } as Omit<InstallPlan, 'digest'>;
+/** `manifest`: the repository's apm.yml when the plan was computed; omitted, the plan adds one. */
+function installPlan(repository: string, pack: 'github-expert-engineer-pack' | 'typescript-distinguished-engineer-pack', label: string, blocked: string[] = [], action: InstallPlan['action'] = 'add', manifest?: string): InstallPlan {
+  const content = { repository: realpathSync(repository), targets: ['codex'], apmVersion: '0.40.0', action, name: pack, pack: reference(pack), packs: [reference(pack)], metadata: [{ path: 'apm.yml', operation: manifest === undefined ? 'add' : 'replace', ...(manifest === undefined ? {} : { beforeSha256: createHash('sha256').update(manifest).digest('hex') }), afterSha256: 'a'.repeat(64), after: 'name: repository\n' }], projections: [{ path: '.agents/skills/x/SKILL.md', operation: 'add', afterSha256: 'b'.repeat(64), after: '# x\n' }], blocked, audit: { status: 0, outputSha256: createHash('sha256').update(label).digest('hex') }, scope: 'staged-install-plan' } as Omit<InstallPlan, 'digest'>;
   return { ...content, digest: createHash('sha256').update(JSON.stringify(content)).digest('hex') };
 }
 function rows() { return host.trees.get('codeConductor.runs').getChildren().map((item: any) => item.node); }
@@ -230,11 +231,11 @@ describe('extension task, evidence and knowledge events', () => {
     await host.commands.get('codeConductor.previewPacks')!(); expect(host.tasks).toHaveLength(0);
   });
   it.skipIf(process.platform !== 'linux')('launches one preview task for the selected reviewed packs', async () => {
-    await setup(false); host.picks = [(items: any[]) => [items[1]]];
+    const { state: discovered } = await setup(false); apmFound(discovered); host.picks = [(items: any[]) => [items[1]]];
     await host.commands.get('codeConductor.previewPacks')!(); expect(host.tasks).toHaveLength(1);
   });
   it.skipIf(process.platform !== 'linux')('plans one reviewed pack in a task and opens only that run\'s saved plan for review', async () => {
-    const { run } = await setup(false);
+    const { run, state } = await setup(false); apmFound(state);
     const repository = run.task.repository;
     savePlan(installPlan(repository, 'github-expert-engineer-pack', '1'.repeat(64)));
     vi.setSystemTime(new Date('2026-10-28T01:05:00Z'));
@@ -252,7 +253,7 @@ describe('extension task, evidence and knowledge events', () => {
     expect(text).toContain('It is not approved yet');
   });
   it.skipIf(process.platform !== 'linux')('opens no review when the finished plan task saved no new plan', async () => {
-    const { run } = await setup(false);
+    const { run, state } = await setup(false); apmFound(state);
     savePlan(installPlan(run.task.repository, 'github-expert-engineer-pack', '1'.repeat(64)));
     vi.setSystemTime(new Date('2026-10-28T01:05:00Z'));
     host.picks = ['first'];
@@ -261,7 +262,7 @@ describe('extension task, evidence and knowledge events', () => {
     expect(host.opened.filter((uri: any) => uri.scheme === 'code-conductor-plan')).toHaveLength(0);
   });
   it.skipIf(process.platform !== 'linux')('applies a saved plan in a terminal task only after its review and an explicit Continue', async () => {
-    const { run } = await setup(false);
+    const { run, state } = await setup(false); apmFound(state);
     const repository = run.task.repository; const { digest } = installPlan(repository, 'typescript-distinguished-engineer-pack', '3'.repeat(64));
     savePlan(installPlan(repository, 'typescript-distinguished-engineer-pack', '3'.repeat(64)));
     const vscode = await import('vscode');
@@ -280,7 +281,7 @@ describe('extension task, evidence and knowledge events', () => {
     expect(cliArgs(host.tasks[0])).toEqual(['apm-install', '--apply', digest, '--pack', 'typescript-distinguished-engineer-pack', '--repo', repository]);
   });
   it.skipIf(process.platform !== 'linux')('never applies a blocked plan, and rechecks trust and the repository before starting', async () => {
-    const { run } = await setup(false);
+    const { run, state } = await setup(false); apmFound(state);
     const repository = run.task.repository;
     savePlan(installPlan(repository, 'github-expert-engineer-pack', '4'.repeat(64), ['.agents/skills/x/SKILL.md: modified']));
     const vscode = await import('vscode');
@@ -297,7 +298,7 @@ describe('extension task, evidence and knowledge events', () => {
     expect(host.tasks).toHaveLength(0);
   });
   it.skipIf(process.platform !== 'linux')('offers only the plan actions that fit the declared packs, and plans and applies a removal', async () => {
-    const { run } = await setup(false);
+    const { run, state } = await setup(false); apmFound(state);
     const repository = run.task.repository;
     const manifest = (...entries: string[]) => `name: r\ntargets: [codex]\ndependencies:\n  apm: [${entries.join(', ')}]\ncompilation:\n  source_attribution: true\n`;
     const stale = `hybridcloudworks/Proj-AgentPacks/typescript-distinguished-engineer-pack#${'b'.repeat(40)}`;
@@ -312,7 +313,7 @@ describe('extension task, evidence and knowledge events', () => {
     expect(descriptions[0]).toBe(`declared ${'b'.repeat(12)} → reviewed ${REVIEWED_PACK_PINS['typescript-distinguished-engineer-pack'].slice(0, 12)}`);
     writeFileSync(join(repository, 'apm.yml'), manifest(reference('github-expert-engineer-pack')));
     vi.setSystemTime(new Date('2026-10-28T01:05:00Z'));
-    const removal = installPlan(repository, 'github-expert-engineer-pack', '6'.repeat(64), [], 'remove'); const { digest } = removal;
+    const removal = installPlan(repository, 'github-expert-engineer-pack', '6'.repeat(64), [], 'remove', manifest(reference('github-expert-engineer-pack'))); const { digest } = removal;
     host.picks = [(items: any[]) => {
       offered = items.map((item) => item.label);
       // The finished task saved an add plan and the removal plan; only the removal is this run's.
@@ -335,7 +336,7 @@ describe('extension task, evidence and knowledge events', () => {
     expect(host.tasks[0].presentationOptions.focus).toBeUndefined();
   });
   it.skipIf(process.platform !== 'linux')('names the targets apm.yml declares when offering to add a pack, and Codex for a new apm.yml', async () => {
-    const { run } = await setup(false);
+    const { run, state } = await setup(false); apmFound(state);
     const repository = run.task.repository;
     let offered: { label: string; description: string }[] = [];
     host.picks = [(items: any[]) => { offered = items; return undefined; }];
@@ -348,7 +349,7 @@ describe('extension task, evidence and knowledge events', () => {
     expect(host.tasks).toHaveLength(0);
   });
   it.skipIf(process.platform !== 'linux')('explains, and starts nothing, when the manifest cannot be planned', async () => {
-    const { run } = await setup(false);
+    const { run, state } = await setup(false); apmFound(state);
     writeFileSync(join(run.task.repository, 'apm.yml'), 'name: r\ntargets: [codex, cursor]\ncompilation:\n  source_attribution: true\n');
     const vscode = await import('vscode');
     await host.commands.get('codeConductor.planPackInstall')!();
@@ -373,6 +374,49 @@ describe('extension task, evidence and knowledge events', () => {
     }
     expect(host.tasks).toHaveLength(0);
     expect(host.pickOptions).toHaveLength(0);
+  });
+  it.skipIf(process.platform !== 'linux')('refuses the pack commands from the palette when discovery did not find APM, before any terminal opens (#249 F3)', async () => {
+    const { run, state } = await setup(false);
+    state.set('codeConductor.startupDiscovery', { version: 4, capturedAt: '2026-10-28T01:00:00Z', commands: { apm: false }, extensions: {}, wrappers: {} });
+    savePlan(installPlan(run.task.repository, 'github-expert-engineer-pack', '8'.repeat(64)));
+    const vscode = await import('vscode');
+    const warn = vi.mocked(vscode.window.showWarningMessage);
+    const missing = 'The APM CLI was not discovered. Install APM 0.40.0, then run Refresh Local Discovery. No APM process was started.';
+    for (const command of ['codeConductor.previewPacks', 'codeConductor.planPackInstall', 'codeConductor.applyPackInstall', 'codeConductor.auditPacks']) {
+      warn.mockClear(); host.picks = [(items: any[]) => [items[0]]];
+      await host.commands.get(command)!();
+      expect(warn, command).toHaveBeenCalledWith(missing);
+    }
+    // With no discovery cached yet, the same refusal: the rows also offer none of these.
+    state.delete('codeConductor.startupDiscovery'); warn.mockClear();
+    await host.commands.get('codeConductor.planPackInstall')!();
+    expect(warn).toHaveBeenCalledWith(missing);
+    expect(host.tasks).toHaveLength(0);
+    expect(host.pickOptions).toHaveLength(0);
+  });
+  it.skipIf(process.platform !== 'linux')('counts a plan computed against apm.yml that has since changed as outdated, not applicable, and stops before applying it (#249 F1)', async () => {
+    const { run, state } = await setup(false); apmFound(state);
+    const repository = run.task.repository;
+    const manifest = `name: r\ntargets: [codex]\ndependencies:\n  apm: [${reference('github-expert-engineer-pack')}]\ncompilation:\n  source_attribution: true\n`;
+    writeFileSync(join(repository, 'apm.yml'), manifest);
+    const saved = installPlan(repository, 'github-expert-engineer-pack', '9'.repeat(64), [], 'remove', manifest);
+    savePlan(saved);
+    const applyRow = () => host.trees.get('codeConductor.workstation').getChildren().map((item: any) => item.node).find((node: any) => node.label === 'Packs').children.find((node: any) => node.label === 'Apply a saved plan');
+    await host.commands.get('codeConductor.refreshRuns')!();
+    expect(applyRow().description).toBe('1 applicable · 0 blocked');
+    // Applying (or any edit) changes apm.yml, so the saved plan can no longer match.
+    writeFileSync(join(repository, 'apm.yml'), 'name: r\ntargets: [codex]\ndependencies:\n  apm: []\ncompilation:\n  source_attribution: true\n');
+    await host.commands.get('codeConductor.refreshRuns')!();
+    expect(applyRow().description).toBe('0 applicable · 0 blocked · 1 outdated');
+    expect(applyRow().tooltip).toContain('An outdated plan was computed against an apm.yml, apm.lock.yaml or .gitignore that has since changed');
+    const vscode = await import('vscode');
+    const warn = vi.mocked(vscode.window.showWarningMessage); warn.mockClear();
+    let description = '';
+    host.picks = [(items: any[]) => { description = items[0].description; return items[0]; }];
+    await host.commands.get('codeConductor.applyPackInstall')!();
+    expect(description).toBe('outdated · APM files changed since it was planned');
+    expect(warn).toHaveBeenCalledWith('This plan is outdated: apm.yml, apm.lock.yaml or .gitignore changed since it was computed (for example, it was already applied), so applying would be refused. Plan again; nothing was written.');
+    expect(host.tasks).toHaveLength(0);
   });
   it('refuses the pack audit on remote hosts other than WSL, before asking for a repository (#249)', async () => {
     const { run, state } = await setup(false); apmFound(state);
