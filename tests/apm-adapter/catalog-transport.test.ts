@@ -12,8 +12,13 @@ let respond: (request: IncomingMessage, response: ServerResponse) => void = (_re
 let served = 0;
 const sockets = new Set<Socket>();
 
-// `undici` is a dependency of the adapter package only, so mock it by the path the adapter resolves.
-vi.mock('../../packages/apm-adapter/node_modules/undici/index.js', async (original) => {
+// `undici` is a dependency of the adapter package, so mock it by the file the adapter resolves. npm may
+// install it under the adapter or hoist it to the root, so resolve it from the adapter's package.
+const { adapterUndici } = await vi.hoisted(async () => {
+  const { createRequire } = await import('node:module');
+  return { adapterUndici: createRequire(new URL('../../packages/apm-adapter/package.json', import.meta.url)).resolve('undici') };
+});
+vi.mock(adapterUndici, async (original) => {
   const actual = await original<typeof import('undici')>();
   class LocalAgent extends actual.Agent {
     constructor() {
