@@ -399,7 +399,7 @@ function savedPlans(root: string): SavedPlanSummary[] {
   try { return listSavedPlans(realpathSync(root)); } catch { return []; }
 }
 
-/** Pack preview, planning and applying run on the extension host. Local Linux and VS Code's WSL connection qualify; SSH, Dev Containers, Codespaces and every other remote do not. */
+/** Pack preview, planning, applying and auditing run APM on the extension host. Local hosts and VS Code's WSL connection qualify (preview, planning and applying also need Linux); SSH, Dev Containers, Codespaces, the web server and every other remote do not. */
 function packHostSupported(): boolean { return !vscode.env.remoteName || vscode.env.remoteName === 'wsl'; }
 
 function packInstallNodes(root: string, unavailable: string | undefined): Node[] {
@@ -425,11 +425,16 @@ function packNodes(root: string, discovery?: LocalDiscovery): Node[] {
     : discovery?.commands.apm === false
       ? `APM CLI was not found at ${discovery.capturedAt}; Refresh after installing it.`
       : 'APM CLI availability is unknown; run Doctor or Refresh Local Discovery.';
-  const auditAvailable = discovery?.commands.apm === true;
-  const previewUnavailable = !vscode.workspace.isTrusted ? 'requires a trusted workspace'
-    : !packHostSupported() ? 'requires a local or WSL workspace'
-      : process.platform !== 'linux' ? 'requires local Linux'
-        : !auditAvailable ? 'APM CLI unavailable or not discovered' : undefined;
+  const apmFound = discovery?.commands.apm === true;
+  // Audit runs APM on the extension host, so a remote other than WSL is refused, as for preview.
+  // Off Linux a local audit stays available: the CLI runs the native audit with the repository's own policy.
+  const auditHostUnavailable = !vscode.workspace.isTrusted ? 'requires a trusted workspace'
+    : !packHostSupported() ? 'requires a local or WSL workspace' : undefined;
+  const auditAvailable = apmFound && !auditHostUnavailable;
+  const auditUnavailable = auditHostUnavailable ?? (apmFound ? undefined : 'APM CLI not discovered');
+  const previewUnavailable = auditHostUnavailable
+    ?? (process.platform !== 'linux' ? 'requires local Linux'
+      : !apmFound ? 'APM CLI unavailable or not discovered' : undefined);
   const installActions = packInstallNodes(root, previewUnavailable);
   if (!inventory.manifestSha256 && !inventory.lockSha256 && !inventory.diagnostics.length) return [{ label: 'No APM packaging', description: 'optional', tooltip: 'Basic handoffs work without APM. Click for packaging requirements.', icon: 'package', command: inspect }, ...catalogActions, ...installActions, orchestrator];
   // Evidence records name the canonical repository path.
@@ -477,7 +482,7 @@ function packNodes(root: string, discovery?: LocalDiscovery): Node[] {
     ...(knowledgeEnabled() && inventory.manifestSha256 && vscode.workspace.isTrusted && !vscode.env.remoteName && process.platform === 'linux' ? [{ label: 'Related knowledge', description: 'notes that declare apm.yml', icon: 'book', tooltip: 'List the local knowledge notes that declare apm.yml as a source, and open one. Notes are navigation only: they are not audit evidence and grant no install or runtime authority. Notes cannot declare individual packs or their projected files.', command: { command: 'codeConductor.knowledge', title: 'Related knowledge', arguments: [undefined, 'file:apm.yml'] } } satisfies Node] : []),
     { label: previewUnavailable ? 'Pack projection preview unavailable' : 'Preview pack projections', description: previewUnavailable ?? 'optional · Codex · local Linux or WSL', tooltip: previewUnavailable ? `${previewUnavailable}. No APM process was started.` : `Select reviewed public packs and compare their staged Codex projections. ${apmAvailability} Preview requires bubblewrap; downloads happen only on request. Repository files are unchanged; installation is separate.`, icon: previewUnavailable ? 'info' : 'diff', ...(previewUnavailable ? {} : { command: { command: 'codeConductor.previewPacks', title: 'Preview pack projections' } }) },
     ...installActions,
-    { label: 'Audit', description: `${verifiedText} · ${auditAvailable ? 'run explicitly' : 'APM CLI not discovered'}`, tooltip: `${verifiedTooltip} ${apmAvailability} ${auditAvailable ? 'Run the bounded APM audit explicitly in a terminal. Audit does not install packs or authorize providers.' : 'No audit action is offered until discovery finds the optional APM CLI.'}`, icon: auditAvailable ? 'shield' : 'info', ...(auditAvailable ? { command: { command: 'codeConductor.auditPacks', title: 'Audit packs' } } : {}) },
+    { label: 'Audit', description: `${verifiedText} · ${auditUnavailable ?? 'run explicitly'}`, tooltip: `${verifiedTooltip} ${apmAvailability} ${auditAvailable ? 'Run the bounded APM audit explicitly in a terminal. Audit does not install packs or authorize providers.' : auditHostUnavailable ? `The pack audit ${auditHostUnavailable}. No APM process was started.` : 'No audit action is offered until discovery finds the optional APM CLI.'}`, icon: auditAvailable ? 'shield' : 'info', ...(auditAvailable ? { command: { command: 'codeConductor.auditPacks', title: 'Audit packs' } } : {}) },
     ...inventory.diagnostics.map((message): Node => ({ label: 'APM metadata needs attention', tooltip: printable(message, 500, false), icon: 'warning', command: inspect })),
     { label: 'Pack provenance', description: 'read-only', icon: 'info', command: inspect },
   ];
@@ -1507,6 +1512,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     await runCli(context, r, ['apm-install', '--apply', plan.digest, ...(plan.action === 'add' ? [] : [`--${plan.action}`]), '--pack', pack, '--repo', r], 'Architect Code Conductor Pack Install Apply', undefined, true);
   }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.auditPacks', async () => {
+    // Restricted Mode is refused by requireRoot/runCli with the trust message; the host check comes first so a remote is refused before any repository prompt.
+    if (!packHostSupported()) { await vscode.window.showWarningMessage('Pack audit requires a trusted local or WSL workspace; this remote host is not supported. No APM process was started.'); return; }
     const r = await requireRoot(); if (r) await runCli(context, r, ['apm-audit', '.'], 'Architect Code Conductor APM Audit');
   }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.doctor', async () => { const r = await requireRoot(); if (r) await runCli(context, r, ['doctor', '.'], 'Architect Code Conductor Doctor'); }));

@@ -4,6 +4,9 @@ All notable Code Conductor changes are recorded here. The project follows a pre-
 
 ## Unreleased
 
+- Refuse **Audit Packs** on remote hosts other than WSL (SSH, Dev Containers, Codespaces, tunnels, VS Code's web server), as preview, planning and applying already were. The **Audit** row says `requires a local or WSL workspace` and offers no action, and the command explains and starts no APM process. Local Linux, WSL, and local macOS and Windows (native audit with the repository's own `apm-policy.yml`) are unchanged. Found by the #249 smoke (F5).
+- Log the live installed-VSIX smoke of the pack workflow (#249) on Linux with VS Code 1.150.0: plan, review, apply (code typed in the terminal) and audit; a hand-edited file shown as drift with its remediation and blocking a new plan; Restricted Mode and a missing APM CLI each showing their explanation and starting no APM process. On an unsupported host (VS Code's `serve-web`, a non-WSL remote), preview, plan and apply were refused with their explanation. Five findings are recorded for the owner ([evidence](docs/validation/2026-12-15-issue-249-vsix-pack-smoke.md)).
+
 - Add three sidebar tests for #253 in `tests/vscode/extension-events.test.ts`. The behaviour already existed; these tests pin it down:
   - an executed R2 run read from a stored manifest and results (builder, a challenger on another provider, and the validator). The test checks each role, dependency, provider and surface, outcome, finding and gate, and the complete row list, so no invented stage or action row can appear;
   - a plan whose chosen provider was absent from this machine at planning time. The test checks that the summary records the absence, swaps in no other provider and claims no current availability;
