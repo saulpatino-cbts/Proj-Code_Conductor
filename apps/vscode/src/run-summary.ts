@@ -65,10 +65,12 @@ export function runSummaryMarkdown(manifest: RunManifest, actions: readonly Next
       ...(snapshot.checks.gates.length ? snapshot.checks.gates.map((gate) => `- ${p(gate.profile, 80)} / ${p(gate.id, 80)} (configured ${gate.configuredBlocking ? 'blocking' : 'advisory'}): ${code(formatCommand([gate.executable ?? gate.command, ...(gate.prefixArgs ?? []), ...gate.args]), 1000)}; timeout ${gate.timeoutMs} ms; ${gate.missing.length ? `missing prerequisites: ${gate.missing.map((item) => p(item, 200)).join('; ')} (execution would block)` : 'no missing prerequisites observed at capture'}.`) : ['No applicable checks were detected. This does not establish readiness.']),
       '', 'This bounded preview is not permission to run commands or proof of current prerequisites. The runtime rechecks the worktree and exact command plan before approval.', '');
   }
-  lines.push('## Assignments', '', '| Role | Agent | Status | Recommendation |', '|---|---|---|---|');
+  lines.push('## Assignments', '', '| Role | Agent | Status | Recommendation | Started | Ended |', '|---|---|---|---|---|---|');
   for (const assignment of manifest.assignments) {
     const result = manifest.results.find((item) => item.assignmentId === assignment.id);
-    lines.push(`| ${p(assignment.role, 40)} | ${p(assignment.agentId, 60)} | ${result ? p(result.status, 40) : progress.get(assignment.id)!.state} | ${result ? p(result.recommendation, 40) : ''} |`);
+    const state = progress.get(assignment.id)!.state;
+    const time = (value: string | undefined): string => (result ? (value ? p(value, 40) : 'not recorded') : '');
+    lines.push(`| ${p(assignment.role, 40)} | ${p(assignment.agentId, 60)} | ${result ? `${p(result.status, 40)}${state === 'human_required' ? ' (needs a person)' : ''}` : state} | ${result ? p(result.recommendation, 40) : ''} | ${time(result?.startedAt)} | ${time(result?.endedAt)} |`);
   }
   lines.push('', '## Execution dependencies and observations', '', '| Assignment | Provider / harness / surface | Stance | Billing lane | Depends on | Observed state | Authority |', '|---|---|---|---|---|---|---|');
   for (const assignment of manifest.assignments) {
@@ -118,11 +120,11 @@ export function runSummaryMarkdown(manifest: RunManifest, actions: readonly Next
   if (notVerified.length) lines.push('', '## Not verified by the agents', '', ...notVerified.map((item) => `- ${item}`));
   if (manifest.worktrees?.length) {
     lines.push('', '## Worktrees', '');
-    for (const worktree of manifest.worktrees) lines.push(`- ${code(worktree.branch, 200)} at ${code(worktree.path, 300)} (base ${p(worktree.baseSha, 12)})`);
+    for (const worktree of manifest.worktrees) lines.push(`- ${code(worktree.branch, 200)} at ${code(worktree.path, 300)} (base ${p(worktree.baseSha.slice(0, 12), 12)}; head ${worktree.headSha ? p(worktree.headSha.slice(0, 12), 12) : 'not recorded'})`);
   }
   if (manifest.approvals?.length) {
     lines.push('', '## Approvals', '');
-    for (const approval of manifest.approvals) lines.push(`- ${approval.status === 'approved' ? '✅' : '❌'} ${p(approval.action, 40)} → ${p(approval.recipient ?? '', 120)} (${p(approval.status, 20)})`);
+    for (const approval of manifest.approvals) lines.push(`- ${approval.status === 'approved' ? '✅' : '❌'} ${p(approval.action, 40)} → ${p(approval.recipient ?? '', 120)} (${p(approval.status, 20)}; requested ${p(approval.requestedAt, 40)}; ${approval.decidedAt ? `decided ${p(approval.decidedAt, 40)}` : 'decision time not recorded'})`);
   }
   lines.push('', `_Record: \`~/.code-conductor/runs/${p(manifest.runId, 80)}/manifest.json\`. Read-only; nothing here runs anything._`, '');
   return lines.join('\n');

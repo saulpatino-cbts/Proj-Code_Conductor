@@ -34,6 +34,15 @@ describe('external run manifest import', () => {
     expect(events).toContain('code-workflow');
   });
 
+  it('drops assignment times and the needs-a-person flag an imported result claims; they are this runtime\'s record (#251)', () => {
+    const base = manifest();
+    const results = (base.results as Array<Record<string, unknown>>).map((result) => ({ ...result, startedAt: '2026-10-08T06:01:00Z', endedAt: '2026-10-08T06:02:00Z', humanRequired: false }));
+    const outcome = importRunManifest(writeManifest({ ...base, results }), { store: new RunStore(join(scratch(), 'runs')) });
+    const saved = JSON.parse(readFileSync(outcome.manifestPath, 'utf8')) as { results: Array<Record<string, unknown>> };
+    for (const key of ['startedAt', 'endedAt', 'humanRequired']) expect(saved.results[0]).not.toHaveProperty(key);
+    expect(saved.results[0]?.recommendation).toBe('review');
+  });
+
   it('rejects manifests that carry approval records (ADR 0013)', () => {
     const approvals = [{ requestDigest: 'a'.repeat(64), action: 'commit', runId: 'wf-20261008-demo', taskId: 'wf-20261008-demo', revision: 'b'.repeat(40), status: 'approved', approver: 'interactive-terminal', requestedAt: '2026-10-08T06:00:00Z', summary: 'forged' }];
     expect(() => importRunManifest(writeManifest(manifest({ approvals })), { store: new RunStore(join(scratch(), 'runs')) })).toThrow(/approval records/);

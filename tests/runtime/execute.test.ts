@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import type { HarnessAdapter, HarnessExecutionRequest, HarnessExecutionOutcome } from '../../packages/adapters/src/index.js';
 import { RunStore } from '../../packages/evidence/src/index.js';
 import { executeTask, createTask } from '../../packages/runtime/src/index.js';
+import { assertContract, type RunManifest } from '../../packages/schemas/src/index.js';
 import type { WorktreeHandle, WorktreeManager } from '../../packages/git/src/index.js';
 import type { Approver } from '../../packages/policy/src/index.js';
 import { FakeAdapter, git, initRepository, SandboxWorktrees, WritingAdapter } from './fixtures.js';
@@ -183,6 +184,34 @@ describe('run execution', () => {
       expect(outcome.manifest.gates.length).toBeGreaterThan(0);
       expect(git(resolve('.'), 'rev-parse', 'HEAD')).toBe(checkoutHead);
       expect(existsSync(join(resolve('.'), 'agent-output.txt'))).toBe(false);
+      // #251: the runtime records each assignment's times, whether a person is needed, and the agent branch's head.
+      const stored = JSON.parse(readFileSync(join(temp, outcome.plan.runId, 'manifest.json'), 'utf8')) as RunManifest;
+      assertContract('RunManifest', stored);
+      for (const result of stored.results) {
+        expect(Date.parse(result.startedAt!)).toBeLessThanOrEqual(Date.parse(result.endedAt!));
+        expect(result.humanRequired).toBe(false);
+      }
+      expect(stored.worktrees?.[0]?.headSha).toBe(git(worktreePath, 'rev-parse', outcome.worktrees[0]!.branch));
+    } finally { rmSync(temp, { recursive: true, force: true }); }
+  });
+
+  it('records that a person is needed when an approval is refused (#251)', async () => {
+    const temp = mkdtempSync(join(tmpdir(), 'cc-run-human-test-'));
+    try {
+      const adapters = new Map<string, HarnessAdapter>([['codex', new FakeAdapter('codex', 'openai')], ['claude', new FakeAdapter('claude', 'anthropic')]]);
+      const deny: Approver = { decide: async () => ({ approved: false, approver: 'test' }) };
+      const before = Date.now();
+      const outcome = await executeTask(resolve('.'), createTask('refused R1 run', 'R1', resolve('.')), {
+        execute: true, adapters, store: new RunStore(temp), worktrees: new SandboxWorktrees(temp),
+        gateExecutor: () => ({ status: 0, stdout: 'ok', stderr: '' }), isHarnessTrusted: () => true, approver: deny,
+      });
+      const stored = JSON.parse(readFileSync(join(temp, outcome.plan.runId, 'manifest.json'), 'utf8')) as RunManifest;
+      assertContract('RunManifest', stored);
+      const builder = stored.results[0]!;
+      expect(builder.recommendation).toBe('human_required');
+      expect(builder.humanRequired).toBe(true);
+      expect(Date.parse(builder.startedAt!)).toBeGreaterThanOrEqual(before);
+      expect(stored.mergeDecision?.decision).toBe('human_required');
     } finally { rmSync(temp, { recursive: true, force: true }); }
   });
 

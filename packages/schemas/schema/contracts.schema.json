@@ -47,7 +47,10 @@
         "tests": { "type": "array", "items": { "$ref": "#/$defs/GateResult" } }, "evidence": { "type": "array", "items": { "$ref": "#/$defs/Evidence" } }, "findings": { "type": "array", "items": { "$ref": "#/$defs/Finding" } },
         "risks": { "type": "array", "items": { "type": "string" } }, "blockers": { "type": "array", "items": { "type": "string" } },
         "recommendation": { "type": "string", "enum": ["continue", "review", "changes_required", "ready", "human_required"] },
-        "notVerified": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+        "notVerified": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "endedAt": { "type": "string", "format": "date-time" },
+        "humanRequired": { "type": "boolean" }
       }
     },
     "ReviewResult": {
@@ -88,7 +91,7 @@
     },
     "WorktreeRecord": {
       "type": "object", "additionalProperties": false, "required": ["assignmentId", "path", "branch", "baseSha"],
-      "properties": { "assignmentId": { "type": "string", "minLength": 1 }, "path": { "type": "string", "minLength": 1 }, "branch": { "type": "string", "minLength": 1 }, "baseSha": { "type": "string", "pattern": "^[a-f0-9]{40,64}$" } }
+      "properties": { "assignmentId": { "type": "string", "minLength": 1 }, "path": { "type": "string", "minLength": 1 }, "branch": { "type": "string", "minLength": 1 }, "baseSha": { "type": "string", "pattern": "^[a-f0-9]{40,64}$" }, "headSha": { "type": "string", "pattern": "^[a-f0-9]{40,64}$" } }
     },
     "PlanReviewSnapshot": {
       "type": "object",

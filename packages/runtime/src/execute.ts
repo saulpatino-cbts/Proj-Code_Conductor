@@ -247,7 +247,23 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
     } catch { changed = `could not be read (checked ${when})`; }
     return changed && `${GIT_CONTROL_CHANGED} (config of any scope, info/attributes, info/grafts, shallow, objects/info/alternates, repositories nested in the work tree) for ${cwd} ${changed}. Code Conductor ran no further Git operations under configuration it had not seen and stopped the run; check \`git -C ${cwd} config --list --show-origin\`, the repository's .git directory and any repository nested in the work tree before running again. Agent changes are preserved uncommitted.`;
   };
-  const save = (): string => store.saveManifest(manifest);
+  // Times and the needs-a-person flag are the runtime's record, set on every save; an agent's own values are never kept.
+  const started = new Map<string, string>(); const ended = new Map<string, string>();
+  const save = (): string => {
+    for (const result of manifest.results) {
+      if (!ended.has(result.assignmentId)) ended.set(result.assignmentId, new Date().toISOString());
+      const start = started.get(result.assignmentId);
+      if (start) result.startedAt = start; else delete result.startedAt;
+      result.endedAt = ended.get(result.assignmentId)!;
+      result.humanRequired = result.recommendation === 'human_required' || result.status === 'awaiting_external';
+    }
+    return store.saveManifest(manifest);
+  };
+  /** The tip of an agent branch where its history was last checked. */
+  const recordHead = (path: string, sha: string | undefined): void => {
+    const record = manifest.worktrees?.find((item) => item.path === path);
+    if (record && sha && /^[a-f0-9]{40,64}$/.test(sha)) record.headSha = sha;
+  };
   store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'run.planned', message: `Planned ${plan.assignments.length} assignment(s).` });
   let manifestPath = save();
   if (!options.execute) return { plan, manifest, manifestPath, pendingExternal, worktrees: createdWorktrees };
@@ -256,6 +272,7 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
 
   try {
     for (const assignment of plan.assignments) {
+      started.set(assignment.id, new Date().toISOString());
       if (stopped) {
         manifest.results.push(blockedResult(assignment, stopped));
         save();
@@ -606,7 +623,9 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
               store.appendEvent({ at: new Date().toISOString(), runId: plan.runId, type: 'worktree.committed', assignmentId: assignment.id, message: `${handle.branch}@${commit.sha}` });
             }
           }
-          checked.set(handle.path, { handle, assignmentId: assignment.id, tips: worktreeTips(handle.path, handle.branch) });
+          const checkedTips = worktreeTips(handle.path, handle.branch);
+          checked.set(handle.path, { handle, assignmentId: assignment.id, tips: checkedTips });
+          recordHead(handle.path, checkedTips.branch);
         } catch (error) {
           result.status = 'blocked';
           if (result.recommendation !== 'human_required') result.recommendation = 'changes_required';
@@ -635,6 +654,7 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
         stopped = controlChange(path, 'before the merge decision');
         if (stopped) throw new Error(stopped);
         const now = worktreeTips(path, handle.branch);
+        recordHead(path, now.branch);
         if (now.head === tips.head && now.branch === tips.branch) continue;
         result.recommendation = 'human_required';
         const steps = laterSteps.get(path);

@@ -4,6 +4,7 @@ All notable Code Conductor changes are recorded here. The project follows a pre-
 
 ## Unreleased
 
+- Record when each assignment ran, whether it needs a person, and the agent branch's head commit (#251). The runtime now writes `startedAt`, `endedAt` and `humanRequired` on each result and `headSha` on each worktree record. These are optional, additive fields in the shared contract, so existing producers stay valid. The Runs view and the run summary show them, along with each approval's request and decision times; runs recorded earlier say "not recorded". `ccon import` drops these fields from an imported result, because they are this runtime's own record. The summary now shows base and head commits as plain 12-character hashes.
 - Close the cockpit edges of #263 ([evidence](docs/validation/2026-12-15-issue-263-cockpit-edges.md)):
   - A task ended with Ctrl+C in its terminal shows **Last task: cancelled**. Before, on Linux it showed **succeeded**, because the terminal reported the signal death as exit code 0; on Windows it showed **failed**. Tasks the extension launches now exit 130 on Ctrl+C, and 130 and Windows' `STATUS_CONTROL_C_EXIT` read as cancelled.
   - Removing the selected repository's folder clears the selection, so adding the folder back later does not select it again silently. Views, the status bar and APM watchers already followed folder changes without a reload; this is now tested and checked live.
