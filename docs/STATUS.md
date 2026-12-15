@@ -200,7 +200,9 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   trusted and billed-key states
   ([#261](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/261)), macOS and
   screenshots ([#262](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/262)) and
-  untested edges ([#263](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/263)).
+  untested edges ([#263](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/263);
+  Ctrl+C now shows a task as cancelled, and folder changes and APM counts were checked
+  live, [evidence](validation/2026-12-15-issue-263-cockpit-edges.md)).
 - [#140](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/140): an audit of
   every acceptance criterion on 2026-12-13
   ([evidence](validation/2026-12-13-issue-140-audit.md)) fixed three gaps: pull request and

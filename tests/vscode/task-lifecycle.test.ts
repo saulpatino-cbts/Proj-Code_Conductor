@@ -41,4 +41,20 @@ describe('cockpit task lifecycle', () => {
     tracker.end(second, 1); tracker.end(first, undefined);
     expect(events).toEqual([['/a', 'running'], ['/b', 'running'], ['/b', 'failed'], ['/a', 'cancelled']]);
   });
+  it('shows a task ended with Ctrl+C as cancelled, not succeeded or failed (#263)', () => {
+    // 130 is what the task bootstrap exits with on SIGINT; 0xC000013A is Windows' STATUS_CONTROL_C_EXIT,
+    // which VS Code may report as an unsigned or a signed 32-bit value.
+    for (const code of [130, 0xC000013A, -1073741510]) {
+      const outcomes: string[] = [];
+      const tracker = new TaskLifecycle((_root, outcome) => outcomes.push(outcome));
+      tracker.start('audit', '/a'); tracker.end('audit', code);
+      expect(outcomes).toEqual(['running', 'cancelled']);
+    }
+    // Other non-zero codes stay failures, and an interrupt does not hide a failure in the same batch.
+    const outcomes: string[] = [];
+    const tracker = new TaskLifecycle((_root, outcome) => outcomes.push(outcome));
+    tracker.start('plan', '/a'); tracker.start('audit', '/a');
+    tracker.end('plan', 2); tracker.end('audit', 130);
+    expect(outcomes.at(-1)).toBe('failed');
+  });
 });

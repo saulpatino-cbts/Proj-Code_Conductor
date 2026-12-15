@@ -10,7 +10,7 @@ const host = vi.hoisted(() => ({
   knowledgeSetting: true as boolean | undefined, knowledgeWorkspaceSetting: undefined as boolean | undefined,
   // VS Code's effective value, when it differs from what inspect() reports (for example in a non-default profile).
   knowledgeEffective: undefined as boolean | undefined,
-  watchers: [] as any[], pickOptions: [] as any[], trusted: true, remoteName: undefined as string | undefined, cloneTaskExecutions: false, dialogs: [] as any[], picks: [] as any[], opened: [] as any[], tasks: [] as any[], folders: [] as any[], commands: new Map<string, (...args: any[]) => any>(), trees: new Map<string, any>(), providers: new Map<string, any>(), documents: new Map<string, any>(), listeners: new Map<string, (event: any) => any>(), changes: [] as any[], prompts: 0, statusItems: [] as any[], inputs: [] as any[], inputOptions: [] as any[], previews: [] as string[], activeEditor: undefined as any,
+  watchers: [] as any[], pickOptions: [] as any[], trusted: true, remoteName: undefined as string | undefined, cloneTaskExecutions: false, taskExitCode: 0, dialogs: [] as any[], picks: [] as any[], opened: [] as any[], tasks: [] as any[], folders: [] as any[], commands: new Map<string, (...args: any[]) => any>(), trees: new Map<string, any>(), providers: new Map<string, any>(), documents: new Map<string, any>(), listeners: new Map<string, (event: any) => any>(), changes: [] as any[], prompts: 0, statusItems: [] as any[], inputs: [] as any[], inputOptions: [] as any[], previews: [] as string[], activeEditor: undefined as any,
 }));
 vi.mock('vscode', async () => {
   const { URI } = await import('vscode-uri');
@@ -45,7 +45,7 @@ vi.mock('vscode', async () => {
         inspect: (key: string) => (section === 'codeConductor' && key === 'knowledge.enabled' ? { globalValue: host.knowledgeSetting, workspaceValue: host.knowledgeWorkspaceSetting } : undefined),
         get: (key: string) => (section === 'codeConductor' && key === 'knowledge.enabled' ? host.knowledgeEffective ?? host.knowledgeSetting ?? host.knowledgeWorkspaceSetting : undefined),
       }),
-      createFileSystemWatcher: (pattern: any) => { host.watchers.push(pattern); const kind = String(pattern?.pattern ?? '').includes('apm.yml') ? 'apm' : 'file'; return { dispose() {}, onDidCreate: listen(`${kind}Create`), onDidChange: listen(`${kind}Change`), onDidDelete: listen(`${kind}Delete`) }; },
+      createFileSystemWatcher: (pattern: any) => { host.watchers.push(pattern); const kind = String(pattern?.pattern ?? '').includes('apm.yml') ? 'apm' : 'file'; return { dispose() { if (pattern && typeof pattern === 'object') pattern.disposed = true; }, onDidCreate: listen(`${kind}Create`), onDidChange: listen(`${kind}Change`), onDidDelete: listen(`${kind}Delete`) }; },
     },
     window: {
       createStatusBarItem: () => { const item: any = { show() {}, dispose() {} }; host.statusItems.push(item); return item; },
@@ -69,7 +69,7 @@ vi.mock('vscode', async () => {
         const execution = { task: { definition: { ...task.definition } } };
         const eventExecution = () => host.cloneTaskExecutions ? { task: { definition: { ...task.definition } } } : execution;
         host.listeners.get('start')!({ execution: eventExecution() });
-        host.listeners.get('processEnd')!({ execution: eventExecution(), exitCode: 0 });
+        host.listeners.get('processEnd')!({ execution: eventExecution(), exitCode: host.taskExitCode });
         host.listeners.get('end')!({ execution: eventExecution() });
         return execution;
       },
@@ -94,7 +94,7 @@ afterEach(() => {
   if (temp) rmSync(temp, { recursive: true, force: true });
   host.folders = []; host.commands.clear(); host.trees.clear(); host.providers.clear(); host.documents.clear(); host.listeners.clear(); host.changes = [];
   host.knowledgeSetting = true; host.knowledgeWorkspaceSetting = undefined; host.knowledgeEffective = undefined; host.trusted = true; host.remoteName = undefined; host.dialogs = []; host.picks = []; host.prompts = 0; host.opened = []; host.tasks = []; host.previews = []; host.activeEditor = undefined;
-  host.cloneTaskExecutions = false; host.watchers = []; host.pickOptions = []; host.statusItems = []; host.inputs = []; host.inputOptions = [];
+  host.cloneTaskExecutions = false; host.taskExitCode = 0; host.watchers = []; host.pickOptions = []; host.statusItems = []; host.inputs = []; host.inputOptions = [];
   vi.restoreAllMocks();
   vi.unstubAllEnvs(); vi.useRealTimers();
 });
@@ -1007,6 +1007,57 @@ process.exit(2);
     const openedBefore = host.opened.length;
     await host.commands.get('codeConductor.openRun')!(run.runId);
     expect(host.opened).toHaveLength(openedBefore);
+  });
+  it('follows workspace folders added and removed while the window is open (#263)', async () => {
+    const { run, runPath } = await setup(false);
+    const repository = run.task.repository;
+    const other = join(temp, 'other'); mkdirSync(other);
+    mkdirSync(join(runPath, '..', 'CC-other'));
+    writeFileSync(join(runPath, '..', 'CC-other', 'manifest.json'), JSON.stringify({ ...run, runId: 'CC-other', task: { ...run.task, repository: other, objective: 'Other repository run' } }));
+    const runLabels = () => rows().map((node: any) => node.label).filter((label: string) => !label.startsWith('Unassociated'));
+    const activeApmWatchers = () => host.watchers.filter((pattern: any) => String(pattern?.pattern).includes('apm.yml') && !pattern.disposed).map((pattern: any) => pattern.base.uri.fsPath).sort();
+    const foldersChanged = async (folders: string[]) => {
+      host.folders = folders.map((path) => ({ uri: { fsPath: path }, name: path === other ? 'other' : 'repository' }));
+      host.listeners.get('folders')!({});
+      await vi.advanceTimersByTimeAsync(10);
+    };
+    expect(runLabels()).toEqual(['Test execution overview']);
+    expect(activeApmWatchers()).toEqual([repository]);
+
+    // Adding a folder makes the workspace multi-root: no repository is guessed, and both folders are watched.
+    await foldersChanged([repository, other]);
+    expect(runLabels()).toEqual(['Select a repository']);
+    expect(activeApmWatchers()).toEqual([repository, other].sort());
+    host.picks = [(items: any[]) => items.find((item) => item.description === other)];
+    await host.commands.get('codeConductor.selectWorkspace')!();
+    expect(runLabels()).toEqual(['Other repository run']);
+
+    // Removing the selected folder drops its runs and its watcher; the remaining folder is used.
+    await foldersChanged([repository]);
+    expect(runLabels()).toEqual(['Test execution overview']);
+    expect(activeApmWatchers()).toEqual([repository]);
+    expect(host.statusItems.at(-1).text).not.toContain('No repository selected');
+
+    // Adding it back does not silently select it again.
+    await foldersChanged([repository, other]);
+    expect(runLabels()).toEqual(['Select a repository']);
+    expect(host.statusItems.at(-1)).toMatchObject({ text: '$(folder) Conductor: No repository selected' });
+
+    // Removing every folder empties the views.
+    await foldersChanged([]);
+    expect(rows()).toEqual([]);
+    expect(activeApmWatchers()).toEqual([]);
+  });
+  it('shows a task ended with Ctrl+C as cancelled, not succeeded (#263)', async () => {
+    const { state } = await setup(false);
+    apmFound(state);
+    host.taskExitCode = 130;
+    await host.commands.get('codeConductor.auditPacks')!();
+    expect(host.tasks).toHaveLength(1);
+    expect(rows()[0]).toMatchObject({ label: 'Last task: cancelled' });
+    const vscode = await import('vscode');
+    expect(vscode.window.showInformationMessage).toHaveBeenCalledWith('Architect Code Conductor task was interrupted or ended without an exit status; it did not complete.');
+    expect(vscode.window.showWarningMessage).not.toHaveBeenCalledWith(expect.stringContaining('task failed'));
   });
   it('expires an observed start without polling or subsequent filesystem events', async () => {
     await setup(true);
