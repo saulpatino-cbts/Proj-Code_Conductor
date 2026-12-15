@@ -1351,6 +1351,34 @@ process.exit(2);
     await vi.advanceTimersByTimeAsync(151);
     expect(rows().find((row: any) => row.contextValue === 'run').label).toBe('Updated objective');
   });
+  it('starts each run label with its start time, so runs with similar objectives stay distinct in a narrow sidebar (#265)', async () => {
+    const { run, runPath } = await setup(false);
+    const objective = (end: string) => `Document the purpose of the repository in the README for new architects joining the landing-zone ${end}`;
+    for (const [runId, end] of [['CC-20261215090000-a1b2c3d4', 'review'], ['CC-20261215093000-d4e5f6a7', 'rollout']] as const) {
+      mkdirSync(join(runPath, '..', runId));
+      writeFileSync(join(runPath, '..', runId, 'manifest.json'), JSON.stringify({ ...run, runId, task: { ...run.task, objective: objective(end) } }));
+      host.listeners.get('fileChange')!({ path: watcherPath(join(runPath, '..', runId, 'manifest.json')) });
+    }
+    // Without a timestamp in its id, a run keeps the bare objective.
+    await vi.advanceTimersByTimeAsync(151);
+    expect(rows().filter((row: any) => row.contextValue === 'run').map((row: any) => row.label)).toContain('Test execution overview');
+    rmSync(runPath, { recursive: true, force: true });
+    host.listeners.get('fileChange')!({ path: watcherPath(join(runPath, 'manifest.json')) });
+    await vi.advanceTimersByTimeAsync(151);
+    const runRows = rows().filter((row: any) => row.contextValue === 'run');
+    const labels = runRows.map((row: any) => row.label);
+    // Newest first; the objective is cut so the whole label keeps the 72-character budget.
+    expect(labels).toEqual([
+      '12-15 09:30 · Document the purpose of the repository in the README for…',
+      '12-15 09:00 · Document the purpose of the repository in the README for…',
+    ]);
+    expect(Math.max(...labels.map((label: string) => label.length))).toBeLessThanOrEqual(72);
+    // The time moved out of the description, which keeps only the decision; the tooltip keeps the whole objective.
+    expect(runRows[0].description).toBe('planned');
+    expect(String(runRows[0].tooltip.value ?? runRows[0].tooltip)).toContain(objective('rollout'));
+    // The Overview names the latest run by its objective, without the time.
+    expect(overview().find((row: any) => String(row.label).startsWith('Latest run: ')).label).toBe(`Latest run: ${'Document the purpose of the repository in the README for new architects joining the landing-zone rollout'.slice(0, 71).trimEnd()}…`);
+  });
   it.skipIf(process.platform !== 'linux')('searches note text on demand, opens the unchanged note and refuses Restricted Mode', async () => {
     const { run, state } = await setup(false);
     const vault = join(temp, 'vault'); mkdirSync(join(vault, 'project'), { recursive: true });

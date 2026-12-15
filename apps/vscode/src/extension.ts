@@ -64,6 +64,8 @@ type Node = {
   nextRefreshAt?: number;
   /** A run row's displayed decision, shared with the Overview. */
   decision?: string;
+  /** A run row's objective title without its start time, shared with the Overview. */
+  title?: string;
 };
 type CapabilitySurface = { kind?: string; identifiers?: string[]; commands?: string[]; command?: string; interactive?: boolean; machine_execution?: boolean; requires_local_client?: boolean; enabled_by_default?: boolean };
 type HarnessCapability = { provider?: string; sign_in?: unknown; command_candidates?: string[]; primary_specializations?: string[]; preferred_execution_surface?: string; native_capabilities?: string[]; surfaces?: Record<string, CapabilitySurface> };
@@ -313,11 +315,14 @@ function runNode(runId: string): Node {
     });
   });
   children.push({ label: 'Re-plan from this objective', description: 'plans only · nothing is executed', icon: 'refresh', tooltip: 'Plan a new run from this run\'s recorded objective, risk and specializations, after you review them. Like Plan a Task, it only records a plan; executing it still needs a fresh approval in a terminal.', command: { command: 'codeConductor.replanRun', title: 'Re-plan from this objective', arguments: [runId] } });
+  // The start time leads the label: runs with similar objectives stay distinct in a narrow side bar, where the description is cut first (#265).
+  const startedAt = runStartedAt(runId);
+  const stamp = startedAt === runId ? '' : `${startedAt.slice(5, 16)} · `;
   return {
-    label: runTitle(manifest),
-    description: `${printable(decision, 40)} · ${runStartedAt(runId).slice(5, 16)}`,
+    label: `${stamp}${runTitle(manifest, 72 - stamp.length)}`,
+    description: printable(decision, 40),
     tooltip: markdown(`${printable(runId, 80)} · risk ${printable(manifest.task.risk, 8)} · ${runStartedAt(runId)}\n\n${printable(manifest.task.objective, 600, false)}\n\n${printable(manifest.mergeDecision?.rationale ?? (decision === 'planned' ? 'Planned only; nothing was executed.' : 'Execution observed; no final decision recorded.'), 600, false)}\n\nClick for the full summary.`),
-    ...decisionLook(decision), command: open, children, contextValue: 'run', decision, nextRefreshAt: nextProgressExpiry(manifest, events),
+    ...decisionLook(decision), command: open, children, contextValue: 'run', decision, title: runTitle(manifest), nextRefreshAt: nextProgressExpiry(manifest, events),
   };
 }
 
@@ -575,7 +580,7 @@ function overviewNodes(root: string | undefined, runs: readonly Node[], discover
   const trusted = vscode.workspace.isTrusted;
   const recorded = runs.filter((node) => node.contextValue === 'run');
   const latest = recorded[0];
-  const latestRun: Node[] = latest ? [{ label: `Latest run: ${latest.label}`, description: printable(latest.decision ?? 'unknown', 40), icon: latest.icon, color: latest.color, tooltip: latest.tooltip, command: latest.command }] : [];
+  const latestRun: Node[] = latest ? [{ label: `Latest run: ${latest.title ?? latest.label}`, description: printable(latest.decision ?? 'unknown', 40), icon: latest.icon, color: latest.color, tooltip: latest.tooltip, command: latest.command }] : [];
   return [
     overviewRepository(root, trusted, several ? select : undefined),
     overviewWorkstation(root, trusted, discovery),

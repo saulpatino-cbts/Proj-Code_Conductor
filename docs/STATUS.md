@@ -212,7 +212,7 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   the `human_required` status, assignment and approval timestamps and head commit
   ([#251](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/251), done 2026-12-15: the runtime records them and the Runs view and summary show them), a re-plan command and Gatekeeper links ([#252](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/252); Re-plan done 2026-12-15, Gatekeeper links moved to [#283](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/283)), an executed R2 tree,
   absent-provider and run-switching tests ([#253](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/253)), and activation timing with a live
-  VSIX walkthrough ([#254](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/254)).
+  VSIX walkthrough ([#254](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/254); done on Linux 2026-12-15, [evidence](validation/2026-12-15-issue-254-265-runs-knowledge-sidebar.md): warm activation 73–108 ms with no child process, the four run states, Re-plan and the knowledge layer in an installed VSIX, and a keyboard pass; the screen-reader pass moved to [#285](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/285)).
   The #253 tests were added on 2026-12-13 (the three tests marked #253 in
   `tests/vscode/extension-events.test.ts`). They are unit tests against a mocked VS Code
   host; they do not replace the live walkthrough in #254.
@@ -263,7 +263,11 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   colours, spoken state, label length and the commands rows may run, and guard against a
   webview or remote asset. #138 is closed; the live narrow-sidebar, theme, keyboard and
   screen-reader checks moved to
-  [#265](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/265).
+  [#265](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/265). Its narrow-sidebar
+  (220 px), theme (dark, light, both high-contrast) and keyboard checks were done on Linux on
+  2026-12-15 ([evidence](validation/2026-12-15-issue-254-265-runs-knowledge-sidebar.md)). They found two problems, both fixed: runs with similar objectives looked
+  identical, so a run's label now starts with its start time; and the run row's inline action
+  was drawn as its title over the row, so it now has an icon. The screen-reader pass moved to [#285](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/285).
 - [#14](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/14) was closed on
   2026-12-13 after an audit of its acceptance criteria
   ([evidence](validation/2026-12-13-issue-14-release-audit.md)). The v0.2.0 Release run passed

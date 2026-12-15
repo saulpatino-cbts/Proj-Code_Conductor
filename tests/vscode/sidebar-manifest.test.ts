@@ -18,6 +18,14 @@ describe('sidebar first-use guidance', () => {
     expect(welcome?.contents).toContain('repository');
   });
 
+  it('gives every inline row action and view toolbar action an icon, so none is drawn as its title over a row (#265)', () => {
+    const contributes = manifest.contributes as { commands?: Array<{ command: string; icon?: unknown }>; menus?: Record<string, Array<{ command: string; group?: string }>> };
+    const icons = new Map((contributes.commands ?? []).map((item) => [item.command, item.icon]));
+    const inline = [...(contributes.menus?.['view/item/context'] ?? []), ...(contributes.menus?.['view/title'] ?? [])].filter((item) => item.group === 'inline' || item.group?.startsWith('navigation'));
+    expect(inline.length).toBeGreaterThan(0);
+    for (const item of inline) expect(icons.get(item.command), item.command).toBeTruthy();
+  });
+
   it('writes welcome text VS Code renders as written: links only, no code spans', () => {
     // A welcome view renders [text](command:...) links but shows backticks literally.
     const welcomes = manifest.contributes?.viewsWelcome ?? [];

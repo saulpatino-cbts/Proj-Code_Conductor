@@ -86,7 +86,8 @@
       },
       {
         "command": "codeConductor.nextActions",
-        "title": "Architect Code Conductor: Show Next Actions for Run"
+        "title": "Architect Code Conductor: Show Next Actions for Run",
+        "icon": "$(arrow-circle-right)"
       },
       {
         "command": "codeConductor.performAction",
