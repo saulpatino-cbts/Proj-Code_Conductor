@@ -1277,6 +1277,36 @@ process.exit(2);
     }
   });
 
+  it('shows recorded assignment times, a person being needed, the head commit and approval times; older runs say not recorded (#251)', async () => {
+    const { runPath, run } = await setup(false);
+    const result = (extra: Record<string, unknown>) => ({ ...awaitingResult, status: 'completed', ...extra });
+    const approval = { requestDigest: 'f'.repeat(64), action: 'commit', runId: run.runId, taskId: 'T', revision: 'b'.repeat(40), status: 'approved', approver: 'terminal', requestedAt: '2026-10-28T00:50:00.000Z', summary: 'Commit' };
+    const worktree = { assignmentId: 'A', path: join(temp, 'wt'), branch: 'cc/T/builder', baseSha: 'c'.repeat(40) };
+    const read = () => {
+      const children = rows().find((row: any) => row.contextValue === 'run').children;
+      const builder = children.find((row: any) => String(row.label).startsWith('builder ·'));
+      return { builder, head: children.find((row: any) => String(row.label).startsWith('Head ·')), approval: children.find((row: any) => row.label === 'Approvals').children[0] };
+    };
+    // An older run recorded none of these: nothing is guessed.
+    writeFileSync(join(runPath, 'manifest.json'), JSON.stringify({ ...run, results: [result({})], approvals: [approval], worktrees: [worktree] }));
+    await host.commands.get('codeConductor.refreshRuns')!();
+    let shown = read();
+    expect(shown.builder.description).toBe('completed · human_required');
+    expect(shown.builder.icon).toBe('pass');
+    expect(shown.builder.tooltip.value).toContain('Start and end times: not recorded.');
+    expect(shown.head).toMatchObject({ label: 'Head · cc/T/builder', description: 'not recorded · base cccccccccccc', icon: 'git-commit', command: { command: 'codeConductor.openRun' } });
+    expect(String(shown.approval.tooltip)).toContain('Requested 2026-10-28T00:50:00.000Z; decision time not recorded.');
+    // A run that recorded them shows them.
+    writeFileSync(join(runPath, 'manifest.json'), JSON.stringify({ ...run, results: [result({ startedAt: '2026-10-28T00:40:00.000Z', endedAt: '2026-10-28T00:49:00.000Z', humanRequired: true })], approvals: [{ ...approval, decidedAt: '2026-10-28T00:50:07.000Z' }], worktrees: [{ ...worktree, headSha: 'd'.repeat(40) }] }));
+    await host.commands.get('codeConductor.refreshRuns')!();
+    shown = read();
+    expect(shown.builder.description).toBe('needs a person · completed · human_required');
+    expect(shown.builder.icon).toBe('person');
+    expect(shown.builder.tooltip.value).toContain('Started 2026-10-28T00:40:00.000Z; ended 2026-10-28T00:49:00.000Z.');
+    expect(shown.head.description).toBe('dddddddddddd · base cccccccccccc');
+    expect(String(shown.approval.tooltip)).toContain('Requested 2026-10-28T00:50:00.000Z; decided 2026-10-28T00:50:07.000Z.');
+  });
+
   it('coalesces file changes and refreshes from stored evidence', async () => {
     const { runPath, run } = await setup(false);
     run.task.objective = 'Updated objective'; writeFileSync(join(runPath, 'manifest.json'), JSON.stringify(run));

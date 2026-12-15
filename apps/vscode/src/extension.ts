@@ -212,12 +212,16 @@ function statusLook(status: string): { icon: string; color?: string } {
     case 'running': return { icon: 'sync~spin', color: 'charts.blue' };
     case 'waiting': return { icon: 'watch' };
     case 'unknown': return { icon: 'question', color: 'charts.yellow' };
-    case 'awaiting_external': return { icon: 'person', color: 'charts.yellow' };
+    case 'awaiting_external': case 'human_required': return { icon: 'person', color: 'charts.yellow' };
     case 'skipped': return { icon: 'debug-step-over' };
     default: return { icon: 'circle-outline' };
   }
 }
 
+/** When the runtime started and finished an assignment; older runs did not record it. */
+function assignmentTimes(result: { startedAt?: string; endedAt?: string }): string {
+  return result.startedAt || result.endedAt ? `Started ${printable(result.startedAt ?? 'unknown', 40)}; ended ${printable(result.endedAt ?? 'unknown', 40)}.` : 'Start and end times: not recorded.';
+}
 function runNode(runId: string): Node {
   const manifest = storedManifest(runId);
   if (!manifest || !sameRepository(manifest.task.repository, workspaceRoot())) return { label: runId, description: 'record unavailable', icon: 'warning', tooltip: 'The manifest could not be read here, or is larger than 1 MiB. Use `ccon next --run <id>` in a terminal.' };
@@ -245,14 +249,22 @@ function runNode(runId: string): Node {
     const blocking = result?.findings.filter((finding) => finding.blocking).length ?? 0;
     children.push({
       label: `${printable(assignment.role, 40)} · ${harnessLabel(assignment.harness)}`,
-      description: result ? `${printable(result.status, 40)} · ${printable(result.recommendation, 40)}${blocking ? ` · ${blocking} blocking` : ''}` : observation.state === 'unknown' ? 'unknown / stale' : observation.state === 'blocked' && failedDependencies.length ? `blocked · ${failedDependencies.join(', ')}` : observation.state,
-      tooltip: markdown([`${printable(assignment.agentId, 80)} (${printable(assignment.stance, 20)}, ${printable(assignment.surface ?? 'surface unknown', 20)})`, `Depends on: ${assignment.dependsOn.map((id) => printable(id, 80)).join(', ') || 'none'}. Provider: ${printable(assignment.provider, 60)}. Billing lane: ${printable(assignment.billingChannel, 30)} (planned, not authenticated). Current availability/trust: not recorded here. Authority: ${assignment.authority.map((item) => printable(item, 40)).join(', ')}.`, ...(failedDependencies.length ? [`Blocked by prerequisite result: ${failedDependencies.join(', ')}.`] : []), ...(observation.observedAt ? [`Last observation: ${observation.observedAt}. A start event is not a heartbeat.`] : []), ...(result ? [...result.blockers.map((b) => `- ⛔ ${printable(b, 400, false)}`), ...result.findings.map((f) => `- ${f.blocking ? '🛑' : '•'} ${printable(f.severity, 20)}: ${printable(f.summary, 400, false)}`), ...(result.notVerified ?? []).map((n) => `- not verified: ${printable(n, 300, false)}`)] : [])].join('\n')),
+      description: result ? `${observation.state === 'human_required' ? 'needs a person · ' : ''}${printable(result.status, 40)} · ${printable(result.recommendation, 40)}${blocking ? ` · ${blocking} blocking` : ''}` : observation.state === 'unknown' ? 'unknown / stale' : observation.state === 'blocked' && failedDependencies.length ? `blocked · ${failedDependencies.join(', ')}` : observation.state,
+      tooltip: markdown([`${printable(assignment.agentId, 80)} (${printable(assignment.stance, 20)}, ${printable(assignment.surface ?? 'surface unknown', 20)})`, `Depends on: ${assignment.dependsOn.map((id) => printable(id, 80)).join(', ') || 'none'}. Provider: ${printable(assignment.provider, 60)}. Billing lane: ${printable(assignment.billingChannel, 30)} (planned, not authenticated). Current availability/trust: not recorded here. Authority: ${assignment.authority.map((item) => printable(item, 40)).join(', ')}.`, ...(failedDependencies.length ? [`Blocked by prerequisite result: ${failedDependencies.join(', ')}.`] : []), ...(observation.observedAt ? [`Last observation: ${observation.observedAt}. A start event is not a heartbeat.`] : []), ...(result ? [assignmentTimes(result), ...result.blockers.map((b) => `- ⛔ ${printable(b, 400, false)}`), ...result.findings.map((f) => `- ${f.blocking ? '🛑' : '•'} ${printable(f.severity, 20)}: ${printable(f.summary, 400, false)}`), ...(result.notVerified ?? []).map((n) => `- not verified: ${printable(n, 300, false)}`)] : [])].join('\n')),
       ...statusLook(observation.state), command: open,
     });
   }
   for (const gate of manifest.gates) {
     const policy = gate.blocking === true ? 'blocking' : gate.blocking === false ? 'advisory' : 'blocking policy unknown';
     children.push({ label: `gate · ${printable(gate.gate, 60)}`, description: `${printable(gate.status, 20)} · ${policy}${gate.summary ? ` · ${printable(gate.summary, 80, false)}` : ''}`, tooltip: `${policy}: ${printable(gate.summary ?? gate.status, 600, false)}`, ...statusLook(gate.status), command: open });
+  }
+  // The agent branch's head commit, as the runtime recorded it; never read from the working tree here.
+  for (const worktree of (manifest.worktrees ?? []).slice(0, 10)) {
+    children.push({
+      label: `Head · ${printable(worktree.branch, 60)}`, description: worktree.headSha ? `${worktree.headSha.slice(0, 12)} · base ${worktree.baseSha.slice(0, 12)}` : `not recorded · base ${worktree.baseSha.slice(0, 12)}`,
+      icon: 'git-commit', tooltip: worktree.headSha ? `The tip of ${printable(worktree.branch, 120)} when the runtime last checked its history: ${worktree.headSha}. It may have moved since.` : 'This run did not record the branch\'s head commit (an older run, or one that stopped before its history was checked).',
+      command: open,
+    });
   }
   // Approval records are evidence of past decisions only; no row here can approve or retry anything.
   const approvals = manifest.approvals ?? [];
@@ -265,7 +277,7 @@ function runNode(runId: string): Node {
       children: approvals.slice(0, 50).map((record): Node => ({
         label: `${printable(record.action, 40)}${record.recipient ? ` → ${printable(record.recipient, 60)}` : ''}`,
         description: `${printable(record.status, 20)}${record.decidedAt ? ` · ${printable(record.decidedAt, 30)}` : ''}${record.expiresAt ? ` · expires ${printable(record.expiresAt, 30)}` : ''}`,
-        tooltip: `${printable(record.summary, 600, false)}\n\nEvidence only; never authorizes another action.`,
+        tooltip: `${printable(record.summary, 600, false)}\n\nRequested ${printable(record.requestedAt, 40)}; ${record.decidedAt ? `decided ${printable(record.decidedAt, 40)}` : 'decision time not recorded'}. Evidence only; never authorizes another action.`,
         icon: record.status === 'approved' ? 'pass' : record.status === 'denied' ? 'error' : 'warning',
         color: record.status === 'approved' ? 'charts.green' : record.status === 'denied' ? 'charts.red' : 'charts.yellow',
         command: open,

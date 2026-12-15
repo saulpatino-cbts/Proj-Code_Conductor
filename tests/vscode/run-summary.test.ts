@@ -46,11 +46,24 @@ describe('run summary document', () => {
     expect(text).toContain('- builder: Full validation incomplete in the sandbox');
     expect(text).toContain('## Not verified by the agents');
     expect(text).toContain('`cc/T-1/builder-codex` at `C:\\w\\builder-codex`');
-    expect(text).toContain('✅ commit → git:cc/T-1/builder-codex (approved)');
+    expect(text).toContain('✅ commit → git:cc/T-1/builder-codex (approved; requested 2026-10-20T05:50:00Z; decided 2026-10-20T05:50:04Z)');
     expect(text.trim().endsWith('Read-only; nothing here runs anything._')).toBe(true);
   });
 
 
+  it('shows recorded assignment times, a person being needed and the head commit, and older runs as not recorded (#251)', () => {
+    // The fixture is an older run: none of these were recorded, and none is guessed.
+    const older = runSummaryMarkdown(manifest, actions);
+    expect(older).toContain('| builder | builder-codex | completed | review | not recorded | not recorded |');
+    expect(older).toContain('(base cccccccccccc; head not recorded)');
+    expect(older).not.toContain('needs a person');
+    const recorded = structuredClone(manifest);
+    recorded.results[0] = { ...recorded.results[0]!, startedAt: '2026-10-20T05:44:00.000Z', endedAt: '2026-10-20T05:49:30.000Z', humanRequired: true };
+    recorded.worktrees = [{ ...recorded.worktrees![0]!, headSha: 'd'.repeat(40) }];
+    const text = runSummaryMarkdown(recorded, actions);
+    expect(text).toContain('| builder | builder-codex | completed (needs a person) | review | 2026-10-20T05:44:00.000Z | 2026-10-20T05:49:30.000Z |');
+    expect(text).toContain('(base cccccccccccc; head dddddddddddd)');
+  });
   it('shows observed execution consistently and keeps untrusted references inert', () => {
     const running = structuredClone(manifest);
     running.results = []; running.gates = []; delete running.mergeDecision;

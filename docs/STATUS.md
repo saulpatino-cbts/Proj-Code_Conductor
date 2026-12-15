@@ -210,7 +210,7 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   the selected repository's worktrees, and view-level tests for refused approvals and
   action clicks. #140 was closed on 2026-12-13; its remaining scope moved to follow-ups:
   the `human_required` status, assignment and approval timestamps and head commit
-  ([#251](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/251)), a re-plan command and Gatekeeper links ([#252](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/252)), an executed R2 tree,
+  ([#251](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/251), done 2026-12-15: the runtime records them and the Runs view and summary show them), a re-plan command and Gatekeeper links ([#252](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/252)), an executed R2 tree,
   absent-provider and run-switching tests ([#253](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/253)), and activation timing with a live
   VSIX walkthrough ([#254](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/254)).
   The #253 tests were added on 2026-12-13 (the three tests marked #253 in

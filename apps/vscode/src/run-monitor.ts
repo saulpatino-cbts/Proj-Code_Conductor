@@ -2,7 +2,7 @@ import type { RunManifest } from '@code-conductor/schemas';
 import { verifiedDecision } from '@code-conductor/runtime/next-actions';
 
 export interface ProgressEvent { runId: string; at: string; type: 'assignment.started' | 'assignment.completed' | 'validation.completed' | 'run.completed'; assignmentId?: string }
-export type AssignmentState = 'planned' | 'waiting' | 'running' | 'unknown' | 'completed' | 'blocked' | 'failed' | 'cancelled' | 'awaiting_external';
+export type AssignmentState = 'planned' | 'waiting' | 'running' | 'unknown' | 'completed' | 'blocked' | 'failed' | 'cancelled' | 'awaiting_external' | 'human_required';
 
 /** Journal input is bounded by the caller. Incomplete appended lines are ignored. */
 export function progressEvents(text: string, runId: string): ProgressEvent[] {
@@ -26,7 +26,8 @@ export function assignmentProgress(manifest: RunManifest, events: readonly Progr
   for (const assignment of manifest.assignments) {
     const result = manifest.results.find((item) => item.assignmentId === assignment.id);
     const last = [...events].reverse().find((event) => event.assignmentId === assignment.id);
-    if (result) { states.set(assignment.id, { state: result.status, ...(last ? { observedAt: last.at } : {}) }); continue; }
+    // The runtime records whether a person is needed; an older result without the record shows its status.
+    if (result) { states.set(assignment.id, { state: result.humanRequired === true ? 'human_required' : result.status, ...(last ? { observedAt: last.at } : {}) }); continue; }
     const failedDependency = assignment.dependsOn.some((id) => manifest.results.some((item) =>
       item.assignmentId === id && ['failed', 'blocked', 'cancelled'].includes(item.status)));
     if (last) {
