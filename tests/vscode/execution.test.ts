@@ -1,7 +1,7 @@
 import { join, resolve } from 'node:path';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import { cliProcessSpec, localCommandName, missingBaselineCommands } from '../../apps/vscode/src/execution.js';
 
@@ -59,6 +59,24 @@ describe('task-variable substitution boundary', () => {
       expect(result.status).toBe(0);
       expect(JSON.parse(result.stdout)).toEqual({ cwd: root, args: [runtime, ...args] });
       expect(result.stdout).not.toContain('MUST_NOT_EXPAND');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
+
+describe('task interrupt boundary (#263)', () => {
+  // A POSIX terminal reports a process killed by SIGINT as exit code 0, which VS Code showed as a
+  // successful task. The bootstrap turns Ctrl+C into exit 130 so the cockpit can say it was cancelled.
+  it.skipIf(process.platform === 'win32')('exits 130 when the task is interrupted with Ctrl+C (SIGINT)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'cc-interrupt-'));
+    try {
+      const runtime = join(root, 'fixture.mjs');
+      writeFileSync(runtime, "process.stdout.write('ready\\n'); setTimeout(() => process.exit(0), 30000);");
+      const spec = cliProcessSpec(root, runtime, ['apm-audit', '.'], true);
+      const child = spawn(process.execPath, spec.args, { stdio: ['ignore', 'pipe', 'inherit'] });
+      await new Promise<void>((done, fail) => { child.stdout.on('data', (chunk: Buffer) => { if (chunk.toString().includes('ready')) done(); }); child.once('exit', () => fail(new Error('fixture exited early'))); });
+      const ended = new Promise<[number | null, NodeJS.Signals | null]>((done) => child.once('exit', (code, signal) => done([code, signal])));
+      child.kill('SIGINT');
+      expect(await ended).toEqual([130, null]);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });

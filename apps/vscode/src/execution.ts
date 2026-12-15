@@ -7,6 +7,9 @@ export interface CliProcessSpec { executable: string; args: string[]; cwd?: unde
 const BOOTSTRAP = [
   "import { pathToFileURL } from 'node:url';",
   "const data = JSON.parse(Buffer.from(process.argv[1], 'base64url').toString('utf8'));",
+  // Ctrl+C in the task terminal: exit 130 so VS Code reports an interrupt, not a signal death it shows as exit 0.
+  // Process groups the CLI started are still reaped by its exit handler.
+  "process.once('SIGINT', () => process.exit(130));",
   'process.chdir(data.cwd);',
   'process.argv = [process.execPath, ...data.args];',
   'await import(pathToFileURL(data.args[0]).href);',

@@ -30,6 +30,12 @@ commands or run navigation. Foreign, legacy and missing-repository manifests are
 excluded from the selected repository; their local records remain available via
 the CLI. Repository association is never inferred from an objective.
 
+Adding or removing a workspace folder takes effect without a reload: the views,
+the status bar and the APM file watchers follow the open folders. Removing the
+selected repository drops its runs; if one folder remains it is used, otherwise
+**Select Repository** is offered again. A removed folder that is added back later is
+not selected again silently.
+
 A command that needs a repository never does nothing: with no folder open it says
 so, and in a multi-root workspace it offers **Select Repository** and continues once
 one is picked.
@@ -38,7 +44,12 @@ Extension-launched task completion refreshes Runs and open read-only summaries.
 Task events are correlated by the extension-generated launch ID, so cloned
 execution wrappers do not leave a completed task displayed as running.
 The last task process outcome is shown separately from run readiness. A task
-ending without an exit status is unverified/cancelled, never successful. When
+ending without an exit status is unverified/cancelled, never successful. A task
+ended with Ctrl+C in its terminal is shown as cancelled: the task bootstrap exits
+130 on SIGINT (without it, a POSIX terminal reported the signal death as exit 0,
+which showed as succeeded), and Windows' `STATUS_CONTROL_C_EXIT` is read the same
+way. Ctrl+C at an approval prompt is a denial, not an interrupt: the CLI records it
+and the task shows the CLI's own result. When
 several tasks run in one repository, the worst outcome (failed, then cancelled,
 then succeeded) is shown once the last one ends.
 

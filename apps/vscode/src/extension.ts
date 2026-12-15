@@ -1078,7 +1078,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     taskOutcomes.set(taskRoot, outcome);
     void refreshViews();
     if (outcome === 'failed') void vscode.window.showWarningMessage('Architect Code Conductor task failed. See its terminal output for diagnostics.');
-    if (outcome === 'cancelled') void vscode.window.showInformationMessage('Architect Code Conductor task ended without an exit status; completion is unverified.');
+    if (outcome === 'cancelled') void vscode.window.showInformationMessage('Architect Code Conductor task was interrupted or ended without an exit status; it did not complete.');
   });
   context.subscriptions.push(
     vscode.tasks.onDidStartTask((event) => {
@@ -1130,7 +1130,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     selectedWorkspace = picked.description;
     await vscode.commands.executeCommand('codeConductor.refresh');
   }));
-  context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => { knowledgeCache.clear(); watchApmFiles(); void vscode.commands.executeCommand('codeConductor.refresh'); }));
+  context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => {
+    // A removed folder stops being the selected repository; adding it back later must not select it silently.
+    if (!vscode.workspace.workspaceFolders?.some((folder) => folder.uri.fsPath === selectedWorkspace)) selectedWorkspace = undefined;
+    knowledgeCache.clear(); watchApmFiles(); void vscode.commands.executeCommand('codeConductor.refresh');
+  }));
   // Turning the knowledge layer on or off shows or hides its rows at once; turning it off also drops any index.
   context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((event) => {
     if (!event.affectsConfiguration(`${KNOWLEDGE_SETTING_SECTION}.${KNOWLEDGE_SETTING_KEY}`)) return;
