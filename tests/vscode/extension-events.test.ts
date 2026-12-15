@@ -862,7 +862,7 @@ process.exit(2);
     expect(runItem.node.tooltip.value).toContain('risk R2');
     const items = tree.getChildren(runItem).map((item: any) => tree.getTreeItem(item));
     // The complete child list: recorded rows, then the next actions this record derives. No stage or phase rows.
-    expect(items.map((item: any) => item.label)).toEqual(['Decision: changes_required', 'Plan details and approval boundaries', 'builder · OpenAI Codex', 'reviewer · Claude Code', 'validator · Architect Code Conductor Validator', 'gate · unit-tests', 'gate · lint', 'Related knowledge', 'Resolve 1 blocking finding(s) from reviewer (claude@ide)', 'validator (internal-validator@local) failed']);
+    expect(items.map((item: any) => item.label)).toEqual(['Decision: changes_required', 'Plan details and approval boundaries', 'builder · OpenAI Codex', 'reviewer · Claude Code', 'validator · Architect Code Conductor Validator', 'gate · unit-tests', 'gate · lint', 'Related knowledge', 'Resolve 1 blocking finding(s) from reviewer (claude@ide)', 'validator (internal-validator@local) failed', 'Re-plan from this objective']);
     const byLabel = (label: string) => items.find((item: any) => item.label === label);
     expect(byLabel('Decision: changes_required').description).toBe('A blocking review finding is open.');
     expect(byLabel('builder · OpenAI Codex').description).toBe('completed · ready');
@@ -934,8 +934,8 @@ process.exit(2);
     const childLabels = (row: any) => row.children.filter((child: any) => child.command?.command !== 'codeConductor.performAction').map((child: any) => child.label);
     expect(top()).toEqual(['Second run only', 'First run only']);
     const [secondRow, firstRow] = runs();
-    expect(childLabels(secondRow)).toEqual(['Planned only', 'Plan details and approval boundaries', 'second-role · Kiro', 'gate · second-gate', 'Related knowledge']);
-    expect(childLabels(firstRow)).toEqual(['Planned only', 'Plan details and approval boundaries', 'first-role · OpenAI Codex', 'Related knowledge']);
+    expect(childLabels(secondRow)).toEqual(['Planned only', 'Plan details and approval boundaries', 'second-role · Kiro', 'gate · second-gate', 'Related knowledge', 'Re-plan from this objective']);
+    expect(childLabels(firstRow)).toEqual(['Planned only', 'Plan details and approval boundaries', 'first-role · OpenAI Codex', 'Related knowledge', 'Re-plan from this objective']);
     expect(new Set(boundRuns([secondRow]))).toEqual(new Set([secondId]));
     expect(new Set(boundRuns([firstRow]))).toEqual(new Set([run.runId]));
     // Clicking one run, then the other, shows each run's own summary in turn.
@@ -952,7 +952,7 @@ process.exit(2);
     host.picks = [(items: any[]) => items.find((item) => item.description === foreignRepository)];
     await host.commands.get('codeConductor.selectWorkspace')!();
     expect(top()).toEqual(['Other repository run']);
-    expect(childLabels(runs()[0])).toEqual(['Planned only', 'Plan details and approval boundaries', 'foreign-role · OpenAI Codex', 'Related knowledge']);
+    expect(childLabels(runs()[0])).toEqual(['Planned only', 'Plan details and approval boundaries', 'foreign-role · OpenAI Codex', 'Related knowledge', 'Re-plan from this objective']);
     expect(new Set(boundRuns(rows()))).toEqual(new Set([foreignId]));
     expect(new Set(boundRuns(overview()))).not.toContain(run.runId);
     expect(new Set(boundRuns(overview()))).not.toContain(secondId);
@@ -1307,6 +1307,42 @@ process.exit(2);
     expect(String(shown.approval.tooltip)).toContain('Requested 2026-10-28T00:50:00.000Z; decided 2026-10-28T00:50:07.000Z.');
   });
 
+  it('re-plans from a run\'s recorded objective after review, as a dry run that executes nothing (#252)', async () => {
+    const { runPath, run } = await setup(false);
+    writeFileSync(join(runPath, 'manifest.json'), JSON.stringify({ ...run, task: { ...run.task, risk: 'R2', specializations: ['terraform', 'azure'] } }));
+    await host.commands.get('codeConductor.refreshRuns')!();
+    const row = rows().find((node: any) => node.contextValue === 'run').children.find((node: any) => node.label === 'Re-plan from this objective');
+    expect(row).toMatchObject({ description: 'plans only · nothing is executed', command: { command: 'codeConductor.replanRun', arguments: [run.runId] } });
+    const contributed = JSON.parse(readFileSync(join(process.cwd(), 'apps/vscode/package.json'), 'utf8')).contributes;
+    expect(contributed.commands.some((item: any) => item.command === 'codeConductor.replanRun')).toBe(true);
+    expect(contributed.menus.commandPalette).toContainEqual({ command: 'codeConductor.replanRun', when: 'false' });
+    // The person reviews (and here edits) the recorded objective, then confirms the risk; the recorded risk is offered first.
+    host.inputs = ['Test execution overview, again'];
+    host.picks = [(items: any[]) => { expect(items[0]).toMatchObject({ label: 'R2', description: 'recorded for this run' }); return items[0]; }];
+    await host.commands.get(row.command.command)!(...row.command.arguments);
+    expect(host.inputOptions.at(-1)).toMatchObject({ value: 'Test execution overview' });
+    expect(host.tasks).toHaveLength(1);
+    expect(host.tasks[0].name).toBe('Architect Code Conductor Re-plan');
+    expect(cliArgs(host.tasks[0])).toEqual(['run', '--repo', '.', '--risk', 'R2', '--objective', 'Test execution overview, again', '--specializations', 'terraform,azure']);
+    expect(cliArgs(host.tasks[0])).not.toContain('--execute');
+    // Cancelling the review plans nothing.
+    host.inputs = [undefined];
+    await host.commands.get('codeConductor.replanRun')!(run.runId);
+    expect(host.tasks).toHaveLength(1);
+  });
+  it('refuses to re-plan a run of another repository, an unknown run or one with a specialization that is not a plain name (#252)', async () => {
+    const { runPath, run } = await setup(false);
+    const vscode = await import('vscode');
+    await host.commands.get('codeConductor.replanRun')!('CC-missing');
+    writeFileSync(join(runPath, 'manifest.json'), JSON.stringify({ ...run, task: { ...run.task, repository: join(temp, 'elsewhere') } }));
+    await host.commands.get('codeConductor.replanRun')!(run.runId);
+    expect(vscode.window.showWarningMessage).toHaveBeenCalledWith('This run is not recorded for the selected repository, so it cannot be planned again here. Nothing was planned.');
+    writeFileSync(join(runPath, 'manifest.json'), JSON.stringify({ ...run, task: { ...run.task, specializations: ['a,--execute'] } }));
+    await host.commands.get('codeConductor.replanRun')!(run.runId);
+    expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(expect.stringContaining('not a plain name'));
+    expect(host.tasks).toHaveLength(0);
+    expect(host.prompts).toBe(0);
+  });
   it('coalesces file changes and refreshes from stored evidence', async () => {
     const { runPath, run } = await setup(false);
     run.task.objective = 'Updated objective'; writeFileSync(join(runPath, 'manifest.json'), JSON.stringify(run));
