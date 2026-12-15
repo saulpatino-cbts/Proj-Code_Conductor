@@ -1,0 +1,106 @@
+# Live VSIX smoke of the pack workflow — Linux, 2026-12-15 (#249)
+
+## Scope
+
+The live installed-VSIX check that #142 requires before any release claim about the
+pack workflow (#249). Earlier, the **Packs** rows were checked with mocked VS Code tests
+and through the inventory text, not in a live window. This run drove a real VS Code
+window through each acceptance criterion of #249.
+
+- **Host:** VS Code **1.150.0**, commit `c1c08d4bc39acf595a956a93846b9cd257d466af`,
+  Linux x64 (Ubuntu 24.04 container). This is the official stable archive, run under
+  Xvfb with a clean user-data folder and extensions folder.
+- **Extension:** a VSIX packaged from `main` at `3a48449` with
+  `scripts/package-vscode.mjs`. It used a placeholder publisher ID, so it was never
+  published. Installed with `code --install-extension`.
+
+  | File | SHA-256 |
+  |---|---|
+  | VSIX | `365193670b5da0bbbee9379d75bf9c9bd7fad4bf6cc0ff88ca576b17727d25ea` |
+  | extension.js | `4506ebe9c644c2b2c919c8611c47d0920aa26d72d95755621c2e6bfbfc902f4a` |
+  | ccon.js | `5860ab294b8ad4862f19755d1b4f6cfc4b266662e5106f2b426c329d81aa126d` |
+
+- **Tools:** APM 0.40.0 (`bd170df`) and bubblewrap 0.9.0. A private Code Conductor home
+  and APM home. **Code Conductor › Knowledge: Enabled** was on.
+- **Process log:** `apm` and `bwrap` were reached through two logging wrappers on `PATH`.
+  Each appended one line per start to a log outside the repository, then ran the real
+  executable unchanged. The log shows whether a step started APM or bubblewrap. A start
+  inside the sandbox cannot write the log, so it shows only the outer `bwrap` line.
+- **Repository:** a new Git repository holding only `apm.yml`, with
+  `targets: [claude, codex]`, `apm: []` and `compilation: { source_attribution: true }`.
+- **Driver:** Playwright's Electron launcher drove the window with the command palette,
+  the **Workstation** tree, quick-pick rows, the modal's buttons, and keystrokes into
+  the integrated terminal. Rows were read from the tree as shown. The driver scripts
+  were scratch files and are not committed.
+
+## Results
+
+### 1. Plan, review, apply and audit one reviewed pack
+
+| # | Step | Observed |
+|---|---|---|
+| 1 | Trusted window, nothing installed | **Packs** `none`: Orchestrator status, Discover public pack catalog, Validate catalog selection, Own skills `0`, Targets `claude, codex`, Related knowledge, Preview pack projections, Plan pack install, Apply a saved plan `no saved plan`, Audit `no current passing audit · run explicitly`, Pack provenance. **Refresh Local Discovery** and drawing the view started no APM or bubblewrap process. |
+| 2 | **Plan pack install** → Add TypeScript | Plan `efae925f…` saved. Its read-only review opened (action, pinned reference, digest, APM 0.40.0, targets `claude, codex`, "not approved yet"). The repository was unchanged. **Apply a saved plan** showed `1 applicable · 0 blocked`. |
+| 3 | **Apply a saved plan** → **Continue in terminal** → code typed | The modal said that continuing is not approval. The terminal showed the code `080d63`, which was typed. The apply exited 0 with audit status 0 and wrote its evidence record. |
+| 4 | Rows after the apply | Pack row `locked · 97758f943688 · files match the lock`; Audit `last passed 2026-12-15 · files unchanged · run explicitly`. |
+| 5 | **Audit Packs** | Sandboxed audit in the terminal: "All 37 check(s) passed", "No drift detected", `PASSED`. |
+| 6 | **Connect Knowledge Vault**, then the **Related knowledge** row | The connect dialogs took a vault and a folder; "Knowledge connected… No notes were created or uploaded." The row listed the hand-written note that declares `apm.yml` (`pack · locally_matched`); **Open a source** → `apm.yml` (`file · locally_matched`) opened `apm.yml` in the editor. |
+| 7 | **Inspect Pack Provenance** | Read-only `inventory.txt`: manifest and lock SHA-256, targets, last passing audit (plan `efae925fccb9`, the 141 files it changed unchanged since), locked commit, version 1.6.0, "138 checked, 0 changed, 0 missing, 0 unsafe or unreadable. A content comparison, not an audit." |
+
+### 2. A hand-edited projection
+
+One line was appended to `.claude/agents/typescript-test-engineer.md`.
+
+| # | Step | Observed |
+|---|---|---|
+| 8 | Rows in a new window | Pack row `locked · 97758f943688 · 1 file(s) differ from the lock`, with a warning icon. Audit `last passed 2026-12-15 · 1 file(s) changed since · run explicitly`. |
+| 9 | **Inspect Pack Provenance** | "1 of the 141 file(s) that apply changed differ since"; "138 checked, 1 changed"; `Changed: .claude/agents/typescript-test-engineer.md`; "Remediation: restore these files from version control, or plan Update or Remove for this pack. A plan blocks on modified files instead of overwriting them." |
+| 10 | **Audit Packs** | Failed (exit 1); VS Code showed "task failed". The same audit from the bundled CLI reported hash drift and a modified file for that path: "2 of 37 check(s) failed". |
+| 11 | **Plan pack install** → Remove TypeScript | Choices: Remove (`only files it deployed and that are unchanged`) and Add GitHub. The plan exited 2. The review said "**Blocked.** This plan cannot be applied" and listed the edited file under "Blocking conflicts". |
+| 12 | Rows and saved plans | **Apply a saved plan** `1 applicable · 1 blocked`; the picker showed the Remove plan as `blocked · 1 conflict(s)`. |
+
+The edit was then undone, and the rows returned to `files match the lock`.
+
+### 3. Restricted Mode, a missing APM CLI and an unsupported host
+
+| # | Step | Observed |
+|---|---|---|
+| 13 | Restricted Mode: an untrusted copy of the repository, new user-data folder | Status bar **Conductor: Restricted Mode**; Workstation showed one **Restricted Mode** row ("trust the workspace to discover clients"). From the palette, **Plan Pack Install**, **Apply a Saved Pack Install Plan** and **Preview Pack Projections** each showed "…requires a trusted local Linux or WSL workspace, APM 0.40.0 and bubblewrap.", and **Audit Packs** "Trust this workspace through VS Code before running Architect Code Conductor commands." No terminal opened. The process log stayed empty. |
+| 14 | APM missing from `PATH`, then **Refresh Local Discovery** | Rows `Pack projection preview unavailable · APM CLI unavailable or not discovered`, `Pack install unavailable · APM CLI unavailable or not discovered`, Audit `… · APM CLI not discovered`. No plan, apply or preview row was offered. |
+| 15 | The same commands from the palette, APM missing | **Audit Packs** started its task, which stopped with `ERROR apm.missing: APM executable must exist on an absolute PATH entry.` **Plan Pack Install** still offered its choices; choosing Add GitHub started the plan task, which stopped with "Preview requires APM 0.40.0 and bubblewrap on absolute PATH entries." The process log stayed empty. |
+| 16 | Unsupported host (a remote other than WSL) | **Not run.** See [Not covered](#not-covered). |
+
+## Findings
+
+None of these breaks a safety property; each is recorded for the owner.
+
+- **F1. An applied plan still counts as applicable.** After step 3, **Apply a saved
+  plan** still showed `1 applicable` for the plan just applied. Choosing it is refused:
+  the plan is recomputed, its digest no longer matches ("The plan changed since it was
+  reviewed (now b5bab3ec9d63…). Review the new plan; nothing was written."). The count
+  only says the plan was not blocked when it was computed.
+- **F2. The plan's missing-APM message names preview.** With APM missing, planning stops
+  with "Preview requires APM 0.40.0 and bubblewrap…", because planning shares the staging
+  code with preview.
+- **F3. Missing APM is gated in the rows, not in the palette.** The rows hide plan,
+  apply and preview when discovery did not find APM, but the palette commands still run
+  (step 15). Each stops in the CLI with an explanation and starts no APM process, which
+  meets #249. Restricted Mode, by contrast, refuses before opening a terminal (step 13).
+- **F4. A note without `edges` is excluded with a generic reason.** The first test note
+  left out `edges`. The indexer requires the list, even empty, as the documented example
+  shows. It excluded the note, and the only message was "No matching knowledge notes…
+  1 excluded/unavailable items", which does not say which rule failed. With `edges: []`
+  added, step 6 passed.
+
+## Not covered
+
+- **An unsupported host.** #249 asks that an unsupported host shows its explanation and
+  starts no APM process. Here, that needs a VS Code window whose extension host is remote
+  and not WSL (SSH, Dev Containers, Codespaces or a web server). None was set up in this
+  run. The gate (`packHostSupported`, `remoteName` unset or `wsl`) is covered by the
+  mocked VS Code tests only.
+- Windows with WSL, macOS, and screen readers (Orca was covered in the
+  [2026-12-10 run](2026-12-10-vscode-pack-apply-clickthrough.md#screen-reader-orca)).
+- **Open in Obsidian** was offered on the note but not chosen: Obsidian is not installed here.
+- The applied tree was not compared with native APM in this run; the 2026-12-10 runs did
+  that for the same pack and targets.

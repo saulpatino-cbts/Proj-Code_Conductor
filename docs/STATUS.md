@@ -228,7 +228,11 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   ([#247](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/247)), per-pack and
   catalog backlinks ([#248](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/248))
   and the live VSIX smoke required before release claims
-  ([#249](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/249)).
+  ([#249](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/249)). That smoke ran
+  on Linux with VS Code 1.150.0 on 2026-12-15: plan, review, apply and audit; drift and a
+  blocked plan; Restricted Mode and a missing APM CLI each matched the docs and started no
+  APM process. An unsupported (non-WSL remote) host was not run
+  ([evidence](validation/2026-12-15-issue-249-vsix-pack-smoke.md)).
 - [#141](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/141):
   knowledge is now opt-in and off by default, and **Set Up Knowledge Vault** creates the
   first notes in an empty vault through the Obsidian CLI after a full preview
