@@ -1,9 +1,13 @@
 # Changelog
 
-All notable Code Conductor changes are recorded here. The project follows a pre-1.0 development model; entries remain under **Unreleased** until a release/tag is created.
+All notable Code Conductor changes are recorded here. The project follows a pre-1.0 development model; entries remain under **Unreleased** until prepared for a release.
 
 ## Unreleased
 
+## 0.2.1 (unreleased)
+
+- Preserve a manual handoff when a high-risk assignment has no ready provider. The handoff distinguishes recorded roles from current policy-required and missing roles, and shows approval and dependency state without starting a provider.
+- Known limitation: APM's Codex and Kiro projections do not preserve all source-agent tool restrictions or user-invocability metadata. Do not rely on the translated agent prose as an equivalent permission control.
 - Close #254 and #265 on Linux ([evidence](docs/validation/2026-12-15-issue-254-265-runs-knowledge-sidebar.md)). Activation stayed within the lazy-startup budget: warm starts took 73–108 ms with no `which` probe and no child process. In an installed VSIX, the Runs view was walked through in its planned, awaiting-approval, failed and ready-with-pull-request states, together with Re-plan and the whole optional knowledge layer. Every step was also done with the keyboard alone, at the default and a 220 px sidebar, in dark, light and high-contrast themes. Screenshots are under `docs/validation/`. The screen-reader pass for both issues moved to [#285](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/285), with #142's NVDA pass. Two fixes:
   - A run's label in Runs now starts with its start time (`12-15 09:30 · Document the…`), and its description holds the decision. Before, runs with similar objectives looked identical at the default sidebar width, because VS Code cuts the description first. The Overview's **Latest run** still shows the objective alone.
   - The run row's inline **Show Next Actions** button now has an icon. Without one, VS Code drew the command's full title over the hovered or focused run. A test now requires an icon on every inline row and view-toolbar action.

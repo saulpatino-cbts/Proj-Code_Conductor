@@ -70,6 +70,14 @@ describe('next actions', () => {
     expect(action).toMatchObject({ kind: 'validate_harness', surface: 'official_client', commands: [['ccon', 'harness-smoke', 'codex', '--mode', 'modify']] });
   });
 
+  it('offers a manual handoff alongside the smoke action for an untrusted Kiro surface', () => {
+    const kiro = { ...assignment('A-6', 'spec_lead', 'kiro'), provider: 'aws', surface: 'acp' };
+    const actions = nextActions(manifest({ assignments: [kiro], results: [result(kiro, { status: 'blocked', blockers: ['Harness kiro surface acp has not passed Code Conductor workstation read smoke validation for its installed version (2.0).'] })] }));
+    expect(actions.map((action) => action.kind)).toEqual(['validate_harness', 'manual_handoff']);
+    expect(actions[1]?.commands).toEqual([['ccon', 'handoff', '--run', 'CC-1', '--assignment', 'A-6']]);
+    expect(actions[1]?.detail).toContain('not evidence that a named specialist ran');
+  });
+
   it('points a client that is not signed in, or signed in with metered billing, at its official sign-in', () => {
     const signIn = nextActions(manifest({ results: [result(builder, { status: 'blocked', recommendation: 'changes_required', blockers: [`Harness codex ${CLIENT_NOT_SIGNED_IN}: \`codex login status\` reports that it is not signed in.`] })] }));
     expect(signIn).toEqual([expect.objectContaining({ kind: 'validate_harness', title: 'Sign in to codex in its official client', surface: 'official_client', commands: [['ccon', 'doctor']] })]);

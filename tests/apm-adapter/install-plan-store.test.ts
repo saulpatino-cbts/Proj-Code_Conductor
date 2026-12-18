@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { lineDiff, listSavedPlans, PLAN_STORE_LIMIT, planOutdated, planReviewMarkdown, readSavedPlan, savePlan } from '../../packages/apm-adapter/src/install-plan-store.js';
+import { DESCRIPTOR_LOCATION_SUPPORTED } from '../../packages/context-optimizer/src/checked-read.js';
 import type { InstallPlan } from '../../packages/apm-adapter/src/install-plan.js';
 import { reference } from '../../packages/apm-adapter/src/projection-preview.js';
 
@@ -128,7 +129,12 @@ describe('planReviewMarkdown', () => {
     put(directory, sealed({ ...plan(hex(2)), targets: ['cursor'] }));
     const { targets: _targets, ...legacy } = plan(hex(3));
     put(directory, sealed({ ...legacy, target: 'codex' }));
-    expect(listSavedPlans('/repo', directory).map((item) => item.digest)).toEqual([good.digest]);
+    if (DESCRIPTOR_LOCATION_SUPPORTED) {
+      expect(listSavedPlans('/repo', directory).map((item) => item.digest)).toEqual([good.digest]);
+    } else {
+      expect(readSavedPlan(good.digest, directory)).toBeUndefined();
+      expect(listSavedPlans('/repo', directory)).toEqual([]);
+    }
   });
   it('lists the local source a plan staged, and ignores a saved plan with malformed local source', () => {
     const directory = store();
@@ -140,7 +146,12 @@ describe('planReviewMarkdown', () => {
     savePlan(local, directory);
     put(directory, plan(hex(3), '/repo', { localSource: [{ path: '../escape.md', sha256: '9'.repeat(64) }] }));
     put(directory, sealed({ ...plan(hex(4)), localSource: 'all' }));
-    expect(listSavedPlans('/repo', directory).map((item) => item.digest)).toEqual([local.digest]);
+    if (DESCRIPTOR_LOCATION_SUPPORTED) {
+      expect(listSavedPlans('/repo', directory).map((item) => item.digest)).toEqual([local.digest]);
+    } else {
+      expect(readSavedPlan(local.digest, directory)).toBeUndefined();
+      expect(listSavedPlans('/repo', directory)).toEqual([]);
+    }
   });
   it('lists every file and the metadata after-content, and says the plan is not approval', () => {
     const value = plan(hex(1));

@@ -8,7 +8,7 @@ import type { AgentAssignment, RiskClass, TaskEnvelope } from '@code-conductor/s
 import { conductorTempDirectory } from '@code-conductor/core/home';
 import { approvalBlocker, validateRepositoryConfig, loadConfiguration } from '@code-conductor/policy';
 import { readBoundedFile } from '@code-conductor/policy/bounded-read';
-import { assignmentPrompt, createTask, DEFAULT_SHELL, executeTask, formatCommand, handoffProblem, importRunManifest, nextActions, openDraftPullRequest, planPullRequest, planTask, parseAgentResult, printable, recordedAgentWorktrees, roleInstructions, smokePrompt, stoppedForGitControl, TOOL_OUTPUT_MODES, type NextAction, type PullRequestOptions, type ToolOutputMode } from '@code-conductor/runtime';
+import { assignmentPrompt, createTask, DEFAULT_SHELL, executeTask, formatCommand, handoffProblem, importRunManifest, nextActions, openDraftPullRequest, planPullRequest, planTask, parseAgentResult, printable, recordedAgentWorktrees, requiredRolesForRisk, roleInstructions, smokePrompt, stoppedForGitControl, TOOL_OUTPUT_MODES, type NextAction, type PullRequestOptions, type ToolOutputMode } from '@code-conductor/runtime';
 import { RunStore, readManifestToolOutput, ToolOutputIntegrityError } from '@code-conductor/evidence';
 import { agentWorktreeRemovalProblem, defaultWorktreeRoot, redactSecrets, removeCleanAgentWorktree, resolveRepositoryRoot } from '@code-conductor/git';
 import { assertContract, type HandoffPacket, type RunManifest } from '@code-conductor/schemas';
@@ -22,7 +22,7 @@ import { TerminalApprover } from './approval-prompt.js';
 import { terminalSafeJson, terminalText } from './terminal-text.js';
 import { resolveExecutable } from '@code-conductor/core/processes';
 
-const VERSION = '0.2.0';
+const VERSION = '0.2.1';
 function hasCommand(command: string): boolean { const probe = process.platform === 'win32' ? 'where' : 'which'; return spawnSync(probe, [command], { stdio: 'ignore' }).status === 0; }
 function getOption(args: string[], name: string): string | undefined { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : undefined; }
 /**
@@ -497,7 +497,19 @@ function handoff(args: string[]): number {
     // stderr carries guidance; stdout is only the prompt so it can be piped or copied exactly.
     console.error(`Manual handoff for ${printable(assignment.role)} (${printable(assignment.harness)}@${printable(assignment.surface ?? 'manual')}). Paste the prompt below into the official client yourself; this disclosure is your decision. Keep the client's result with run ${printable(runId)}.`);
     // The same role rules a run would render, from the configuration of the task's repository.
-    const text = assignmentPrompt(manifest.task, assignment, handoff, roleInstructions(resolve(manifest.task.repository ?? '.'), assignment.role));
+    const unmet = assignment.dependsOn.filter((id) => !manifest.results.some((result) => result.assignmentId === id && result.status === 'completed'));
+    const plannedRoles = manifest.assignments.map((item) => item.role);
+    const requiredRoles = requiredRolesForRisk(resolve(manifest.task.repository ?? '.'), manifest.task.risk);
+    const missingRoles = requiredRoles.filter((role) => !plannedRoles.includes(role));
+    const text = [
+      assignmentPrompt(manifest.task, assignment, handoff, roleInstructions(resolve(manifest.task.repository ?? '.'), assignment.role)),
+      '',
+      `Run risk: ${manifest.task.risk}. Roles recorded in run: ${JSON.stringify(plannedRoles)}.`,
+      `Current policy required roles: ${JSON.stringify(requiredRoles)}. Missing from run: ${JSON.stringify(missingRoles)}. Policy may have changed since the run.`,
+      `Unmet dependencies: ${JSON.stringify(unmet)}.`,
+      `Recorded approval statuses: ${JSON.stringify((manifest.approvals ?? []).map((record) => ({ action: record.action, status: record.status })))}. Prior approvals are not authority for a new action.`,
+      'Next safe action: resolve unmet dependencies and obtain any required human approvals before acting. A manual handoff does not establish that a named specialist ran, and does not authorize GitHub or cloud changes.',
+    ].join('\n');
     if (!process.stdout.isTTY) { process.stdout.write(`${text}\n`); return 0; }
     // On a terminal, untrusted task text must not drive it: each line is shown with
     // control and format characters replaced. Redirect stdout for the exact bytes.
