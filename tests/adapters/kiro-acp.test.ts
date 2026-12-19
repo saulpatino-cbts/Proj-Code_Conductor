@@ -77,7 +77,7 @@ describe('Kiro ACP adapter', () => {
       });
       const specLead = outcome.manifest.results.find((result) => result.role === 'spec_lead');
       expect(specLead?.status).toBe('blocked');
-      expect(specLead?.blockers[0]).toContain('has not passed Code Conductor workstation read smoke validation');
+      expect(specLead?.blockers[0]).toContain('no verified native execution boundary');
       expect(execute).not.toHaveBeenCalled();
     } finally {
       rmSync(home, { recursive: true, force: true });

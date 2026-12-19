@@ -5,6 +5,61 @@ Implements I05 from #32/#37. Decision: D-063. Contract: `HandoffPacket` in
 
 ## Handoff packets
 
+Every assignment prompt includes the task's constraints, including the first assignment
+and retries. These are instructions to the recipient, not a sandbox or proof that
+external operations are technically blocked.
+
+## Review a new R3 assignment
+
+`ccon prepare-assignment <assignment.json>` inspects a **new**, separate R3
+assignment and prints its exact contents, configured R3 roles, source snapshot
+and review SHA-256.
+The historical manifest is read only as provenance; its objective, results and
+approvals do not authorize the new work. The command starts no provider and
+creates no worktree. It does not import uncommitted changes or patch files.
+
+The JSON input must have exactly these fields (use actual local paths and full
+lowercase Git commit IDs). Relative manifest and repository paths are resolved
+from the assignment JSON file. Leading and trailing whitespace in text values is
+normalized before review and hashing.
+
+```json
+{
+  "objective": "New assignment objective",
+  "acceptanceCriteria": ["Explicit acceptance criterion"],
+  "constraints": ["No cloud changes"],
+  "risk": "R3",
+  "provenance": { "manifest": "C:\\path\\to\\original-manifest.json" },
+  "source": {
+    "repository": "C:\\path\\to\\repository",
+    "base": "FULL_BASE_COMMIT_ID",
+    "commit": "FULL_SOURCE_COMMIT_ID"
+  }
+}
+```
+
+Both commits must exist in the specified repository, and the base must be an
+ancestor of the source commit. The source must already include every intended
+change: uncommitted and ignored files are not included. Intake checks every path in the committed source tree and the changed history
+for sensitive paths, scans every regular file in the source tree for
+credential-looking strings, refuses source symlinks and gitlinks, and binds Git
+control state and packaged/user/workspace policy source hashes. These checks
+are bounded and do not guarantee that all secrets or unsafe content are found.
+They inspect Git objects, not the bytes a future checkout would produce through
+filters or platform transformations.
+
+Review the printed assignment, source paths and digest. After review,
+`ccon prepare-assignment <assignment.json> --verify <review-sha256>` rereads
+and rechecks the inputs. A match is **not approval**. This command is
+review-only: there is no execution or patch-import path from it. Existing
+provider adapters do not enforce a local-only, no-cloud boundary, so an R3
+assignment cannot currently be executed through `ccon run`. The runtime blocks
+every R3 assignment before it can start a provider, gate command, worktree or
+approval request; manual handoff remains available.
+Worktree isolation, an enforceable provider boundary, binding this digest to
+fresh action-specific human approvals, and revalidation immediately before a
+provider starts remain required before execution can be supported.
+
 When an assignment depends on completed work, such as a reviewer or challenger after the
 builder, Architect Code Conductor builds a versioned **handoff packet** for that one recipient.
 Only the assignments it depends on contribute. The packet records:

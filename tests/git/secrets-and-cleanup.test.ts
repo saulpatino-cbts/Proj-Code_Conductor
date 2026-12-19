@@ -92,6 +92,14 @@ describe('secret scan before commit approval', () => {
     writeFileSync(join(handle.path, 'large.txt'), 'x'.repeat(4096));
     expect(treeScan(handle, 1024)).toEqual({ findings: [], unscanned: ['large.txt'] });
   });
+
+  it('reports a missing object as unscanned instead of accepting a clean scan', () => {
+    const { handle } = setup();
+    const missing = '1'.repeat(40);
+    const tree = execFileSync('git', ['mktree', '--missing'], { cwd: handle.path, encoding: 'utf8', input: `100644 blob ${missing}\tmissing.txt\n` }).trim();
+    const commitId = execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit-tree', tree, '-p', handle.baseSha, '-m', 'missing blob'], { cwd: handle.path, encoding: 'utf8' }).trim();
+    expect(scanForNewSecrets(handle.path, handle.baseSha, commitId)).toEqual({ findings: [], unscanned: ['missing.txt'] });
+  });
 });
 
 describe('redaction markers', () => {

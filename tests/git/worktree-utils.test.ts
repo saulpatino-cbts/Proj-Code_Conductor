@@ -3,12 +3,33 @@ import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { WorktreeManager, assertSafeChangedPaths, commitAgentChanges, gitChangedFiles, isSensitiveRepositoryPath, resolveRepositoryRoot, safeGitRefSegment, workingTreeState } from '../../packages/git/src/index.js';
+import { WorktreeManager, assertSafeChangedPaths, changedSpecialEntries, commitAgentChanges, exactCommitTree, gitChangedFiles, isSensitiveRepositoryPath, resolveRepositoryRoot, safeGitRefSegment, workingTreeState } from '../../packages/git/src/index.js';
 
 // Every agent commit is bound to an approved tree (ADR 0013); these tests approve the current one.
 const approved = (path: string) => ({ expectedTree: workingTreeState(path).tree === 'unversioned' ? 'f'.repeat(40) : workingTreeState(path).tree });
 
 describe('git helpers', () => {
+  it('accepts only a full commit object and finds special entries in a source change', () => {
+    const root = mkdtempSync(join(tmpdir(), 'cc-source-objects-'));
+    try {
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+      git('init', '-q');
+      writeFileSync(join(root, 'file.txt'), 'fixture\n');
+      git('add', 'file.txt');
+      git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base');
+      const base = git('rev-parse', 'HEAD');
+      const blob = git('hash-object', '-w', 'file.txt');
+      git('update-index', '--add', '--cacheinfo', `120000,${blob},link`);
+      git('update-index', '--add', '--cacheinfo', `160000,${base},nested`);
+      git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'source');
+      const commit = git('rev-parse', 'HEAD');
+      expect(exactCommitTree(root, commit)).toBe(git('rev-parse', 'HEAD^{tree}'));
+      expect(changedSpecialEntries(root, base, commit)).toEqual(['link', 'nested']);
+      expect(() => exactCommitTree(root, 'HEAD')).toThrow(/full lowercase/);
+      expect(() => exactCommitTree(root, blob)).toThrow(/not a commit/);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   it('can inspect the current repository without mutating it', () => {
     expect(Array.isArray(gitChangedFiles('.'))).toBe(true);
   });
