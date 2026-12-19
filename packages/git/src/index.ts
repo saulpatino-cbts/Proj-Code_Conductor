@@ -55,6 +55,7 @@ export const GIT_LOCAL_ENV_VARS = [
 export function withoutGitLocalEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const scrubbed = { ...env };
   for (const name of GIT_LOCAL_ENV_VARS) delete scrubbed[name];
+  scrubbed.GIT_NO_LAZY_FETCH = '1';
   return scrubbed;
 }
 
@@ -440,8 +441,10 @@ function scanEntries(cwd: string, entries: readonly ScanEntry[], maxBytes: numbe
       }
     }
     const after = byName.get(entry.after);
-    // Not what was asked for (for example a submodule pointer): there is no content to scan.
-    if (!after || after.type !== (entry.type ?? 'blob')) continue;
+    // Missing content is never evidence of a clean scan. Gitlinks are the only normal
+    // non-blob entries; intake rejects them separately before accepting a source.
+    if (!after) { unscanned.push(redactSecrets(entry.path).text); continue; }
+    if (after.type !== (entry.type ?? 'blob')) continue;
     const candidate = entry.before ? byName.get(entry.before) : undefined;
     const before = candidate?.type === 'blob' ? candidate : undefined;
     const fresh = new Map([after, before].filter((item): item is ObjectInfo => item !== undefined && !selected.has(item.id)).map((item) => [item.id, item]));
@@ -620,6 +623,78 @@ export function headTree(path: string): string {
  */
 export function treeChangedFiles(path: string, from: string, toTree: string): string[] {
   return git(path, ['diff-tree', '-r', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', from, toTree]).split('\0').filter(Boolean).sort();
+}
+
+/** Resolve only a full, existing commit object; symbolic and abbreviated refs are not accepted. */
+export function exactCommitTree(path: string, commit: string): string {
+  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)) throw new Error('Source revision must be a full lowercase Git object ID.');
+  if (git(path, ['cat-file', '-t', commit]).trim() !== 'commit') throw new Error('Source revision is not a commit.');
+  if (git(path, ['rev-parse', '--verify', `${commit}^{commit}`]).trim() !== commit) throw new Error('Source revision was not a full object ID for this repository.');
+  return git(path, ['rev-parse', '--verify', `${commit}^{tree}`]).trim();
+}
+
+/** Whether Git can see complete history for this repository. */
+export function isShallowRepository(path: string): boolean {
+  return git(path, ['rev-parse', '--is-shallow-repository']).trim() === 'true';
+}
+
+/** Whether Git may omit objects from local history and fetch them on demand. */
+export function isPartialClone(path: string): boolean {
+  return Boolean(
+    git(path, ['config', '--get', 'extensions.partialClone'], true).trim()
+    || git(path, ['config', '--get-regexp', '^remote\\..*\\.promisor$'], true).trim()
+    || git(path, ['config', '--get-regexp', '^extensions\\..*\\.partialclone$'], true).trim(),
+  );
+}
+
+function treeEntries(path: string, tree: string): Array<{ mode: string; object: string; file: string }> {
+  return git(path, ['ls-tree', '-r', '-z', tree]).split('\0').filter(Boolean).map((entry) => {
+    const tab = entry.indexOf('\t');
+    const [mode, , object] = entry.slice(0, tab).split(' ') as [string, string, string];
+    if (tab < 0 || !mode || !object || !OBJECT_ID.test(object)) throw new Error('Git returned an invalid source-tree entry.');
+    return { mode, object, file: entry.slice(tab + 1) };
+  });
+}
+
+/** Files and paths in every entry of one exact source tree. */
+export function sourceTreeEntries(path: string, tree: string): Array<{ mode: string; path: string }> {
+  return treeEntries(path, tree).map(({ mode, file }) => ({ mode, path: file }));
+}
+
+/** Credential-looking strings anywhere in a source tree, bounded by one shared scan budget. */
+export function scanSourceTreeForSecrets(path: string, tree: string, maxBytes = MAX_SCAN_BYTES): SecretScan {
+  return scanEntries(path, treeEntries(path, tree).filter(({ mode }) => mode === '100644' || mode === '100755').map(({ object, file }) => ({ path: file, after: object })), maxBytes);
+}
+
+/** Every symlink or gitlink in a source tree. */
+export function sourceTreeSpecialEntries(path: string, tree: string): string[] {
+  return treeEntries(path, tree).filter(({ mode }) => mode === '120000' || mode === '160000').map(({ file }) => file).sort();
+}
+
+/** Changed symlinks or gitlinks are not safe to materialize as a reviewed source snapshot. */
+export function changedSpecialEntries(path: string, from: string, toTree: string): string[] {
+  const fields = git(path, ['diff-tree', '-r', '-z', '--raw', '--no-abbrev', '--no-renames', '--ignore-submodules=none', from, toTree]).split('\0');
+  const entries: string[] = [];
+  for (let index = 0; index + 1 < fields.length; index += 2) {
+    const [before, after] = (fields[index] ?? '').replace(/^:/, '').split(' ');
+    if (before === '120000' || after === '120000' || before === '160000' || after === '160000') entries.push(fields[index + 1] ?? '');
+  }
+  return entries.sort();
+}
+
+/** Symlink or gitlink paths introduced, changed or removed anywhere in a commit range. */
+export function specialEntriesInHistory(path: string, base: string, head: string): string[] {
+  // `-m` emits each merge diff against every parent. Without it, a special entry
+  // introduced on a side branch and removed by the merge itself can be invisible.
+  const fields = git(path, ['log', '-z', '--format=', '--raw', '--no-abbrev', '--no-renames', '-m', '-r', '--ignore-submodules=none', `${base}..${head}`]).split('\0');
+  const entries = new Set<string>();
+  for (let index = 0; index + 1 < fields.length; index += 2) {
+    const header = fields[index] ?? '';
+    const [modes] = header.split('\n').filter(Boolean).slice(-1);
+    const [before, after] = (modes ?? header).replace(/^:/, '').split(' ');
+    if (before === '120000' || after === '120000' || before === '160000' || after === '160000') entries.add(fields[index + 1] ?? '');
+  }
+  return [...entries].sort();
 }
 
 /** Paths that are gitlinks (nested repositories) in `toTree` and were not, or pointed elsewhere, in `from`. */

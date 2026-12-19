@@ -16,10 +16,10 @@ const METERED = { ANTHROPIC_API_KEY: 'a', AWS_BEARER_TOKEN_BEDROCK: 'b', ANTHROP
 
 describe('provider client environment', () => {
   it('drops separately billed credentials, provider selection and repository-redirecting Git variables', () => {
-    const env = providerEnvironment({ PATH: '/usr/bin', HOME: '/home/me', ...METERED, OPENAI_API_KEY: 'y', GIT_DIR: '/elsewhere/.git', GIT_INDEX_FILE: '/tmp/i', CLAUDE_CODE_OAUTH_TOKEN: 'subscription-token', KIRO_API_KEY: 'subscription-credits' });
+    const env = providerEnvironment({ PATH: '/usr/bin', HOME: '/home/me', ...METERED, OPENAI_API_KEY: 'y', GIT_DIR: '/elsewhere/.git', GIT_INDEX_FILE: '/tmp/i', GIT_NO_LAZY_FETCH: '0', CLAUDE_CODE_OAUTH_TOKEN: 'subscription-token', KIRO_API_KEY: 'subscription-credits' });
     // Kiro API keys draw on the Kiro subscription's credits, so they are not metered billing.
     // Directories are made absolute for the platform (on Windows /home/me becomes C:\home\me).
-    expect(env).toEqual({ PATH: '/usr/bin', HOME: resolve('/home/me'), CLAUDE_CODE_OAUTH_TOKEN: 'subscription-token', KIRO_API_KEY: 'subscription-credits' });
+    expect(env).toEqual({ PATH: '/usr/bin', HOME: resolve('/home/me'), GIT_NO_LAZY_FETCH: '1', CLAUDE_CODE_OAUTH_TOKEN: 'subscription-token', KIRO_API_KEY: 'subscription-credits' });
     expect([...BILLING_CREDENTIAL_VARIABLES, ...BILLING_ROUTING_VARIABLES]).toEqual(expect.arrayContaining(['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'CODEX_API_KEY', 'PERPLEXITY_API_KEY', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY']));
   });
 
@@ -32,9 +32,11 @@ describe('provider client environment', () => {
     const request = { cwd: bin, timeoutMs: 10_000, prompt: 'probe', task: { id: 'T-1' }, assignment: { authority: ['observe'] } } as unknown as HarnessExecutionRequest;
     const outcome = await createBuiltinAdapters().get('claude')!.execute(request);
     expect(outcome.stdout).toContain('CC_PROVIDER_ENV_PROBE=kept');
+    expect(outcome.stdout).toMatch(/^GIT_NO_LAZY_FETCH=1$/m);
     for (const name of Object.keys(METERED)) expect(outcome.stdout).not.toMatch(new RegExp(`^${name}=`, 'm'));
     const kiro = (new KiroAcpAdapter() as unknown as { env: NodeJS.ProcessEnv }).env;
     expect(kiro.CC_PROVIDER_ENV_PROBE).toBe('kept');
+    expect(kiro.GIT_NO_LAZY_FETCH).toBe('1');
     for (const name of Object.keys(METERED)) expect(kiro[name]).toBeUndefined();
   });
 
@@ -43,7 +45,7 @@ describe('provider client environment', () => {
     // On Windows `/home/me/...` is root-relative, not fully absolute, so the absolute-only
     // directories are removed there instead of resolved.
     const absoluteOnly = process.platform === 'win32' ? {} : { ANTHROPIC_CONFIG_DIR: '/home/me/.anthropic', XDG_CONFIG_HOME: '/home/me/.config', XDG_DATA_HOME: '/home/me/.local/share' };
-    expect(env).toEqual({ PATH: '/usr/bin', HOME: resolve('/work/start', 'home'), USERPROFILE: resolve('/work/start', 'profile'), CLAUDE_CONFIG_DIR: resolve('/work/start', 'cfg'), CODEX_HOME: resolve('/work/start', 'codex'), ...absoluteOnly });
+    expect(env).toEqual({ PATH: '/usr/bin', HOME: resolve('/work/start', 'home'), USERPROFILE: resolve('/work/start', 'profile'), CLAUDE_CONFIG_DIR: resolve('/work/start', 'cfg'), CODEX_HOME: resolve('/work/start', 'codex'), GIT_NO_LAZY_FETCH: '1', ...absoluteOnly });
   });
 
   it('reports a client configuration directory inside the repository, for that client only', () => {
@@ -84,7 +86,7 @@ describe('provider client environment', () => {
     // repository during a run. The XDG specification says a relative value is ignored.
     // Claude Code also skips a relative Anthropic profile directory.
     const env = providerEnvironment({ PATH: '/usr/bin', CLAUDE_CONFIG_DIR: '', ANTHROPIC_CONFIG_DIR: 'profiles', CODEX_HOME: '', HOME: '', USERPROFILE: '', XDG_CONFIG_HOME: 'cfg', XDG_DATA_HOME: './data', XDG_STATE_HOME: '', XDG_CACHE_HOME: 'cache' }, '/work/start');
-    expect(env).toEqual({ PATH: '/usr/bin' });
+    expect(env).toEqual({ PATH: '/usr/bin', GIT_NO_LAZY_FETCH: '1' });
   });
 
   it.skipIf(process.platform === 'win32')('gives the sign-in probe and the run the same configuration directories', async () => {

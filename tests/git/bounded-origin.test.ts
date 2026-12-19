@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('node:child_process', async (original) => ({ ...await original<typeof import('node:child_process')>(), spawnSync: vi.fn() }));
 let githubOriginRepository: typeof import('../../packages/git/src/index.js').githubOriginRepository;
@@ -29,7 +29,7 @@ describe('bounded GitHub origin navigation identity', () => {
   });
   it('bounds the checkout top-level lookup the same way and fails closed (#141)', () => {
     spawn.mockReturnValue({ status: 0, stdout: '/repository\n', stderr: '', signal: null } as never);
-    expect(gitTopLevel('/repository/sub')).toBe('/repository');
+    expect(gitTopLevel('/repository/sub')).toBe(resolve('/repository'));
     const [, args, options] = spawn.mock.calls[0]!;
     expect(args).toEqual(expect.arrayContaining(['rev-parse', '--show-toplevel']));
     expect(options).toMatchObject({ timeout: 2000, maxBuffer: 8192, shell: false, killSignal: 'SIGKILL' });

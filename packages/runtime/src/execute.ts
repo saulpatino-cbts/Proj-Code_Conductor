@@ -59,6 +59,7 @@ export function assignmentPrompt(task: TaskEnvelope, assignment: AgentAssignment
     `Harness: ${assignment.harness}. Surface: ${assignment.surface ?? 'unspecified'}.`,
     `Authority: ${assignment.authority.join(', ') || 'observe'}.`,
     `Acceptance criteria: ${task.acceptanceCriteria.length ? task.acceptanceCriteria.join(' | ') : 'Use repository task definition and policy.'}`,
+    `Constraints: ${task.constraints.length ? task.constraints.join(' | ') : 'None specified.'}`,
     `Specializations: ${task.specializations?.length ? task.specializations.join(', ') : 'Use approved routing/configuration.'}`,
     'Read AGENTS.md and applicable repository instructions before acting.',
     'Do not reveal private chain-of-thought. Return conclusions, evidence, changes, tests, findings, risks, blockers, and recommendation only.',
@@ -278,6 +279,17 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
         save();
         continue;
       }
+      // R4 production policy is a pre-execution boundary, not merely a merge decision.
+      if (task.risk === 'R4') {
+        manifest.results.push(blockedResult(assignment, 'R4 production execution is blocked. A human must review the plan and use an explicit, separately authorized production workflow; no provider or gate command was started.'));
+        save();
+        continue;
+      }
+      if (task.risk === 'R3') {
+        manifest.results.push(blockedResult(assignment, 'R3 execution is blocked because no verified native execution boundary is available. A review-only source intake or workstation smoke result does not establish local-only process, filesystem, network and credential isolation. No provider or gate command was started; use the recorded manual handoff instead.'));
+        save();
+        continue;
+      }
       const unmet = assignment.dependsOn.filter((id) => !manifest.results.some((result) => result.assignmentId === id && result.status === 'completed'));
       if (unmet.length) {
         const waiting = externalAwaitingResult(assignment, `Dependencies not completed: ${unmet.join(', ')}`);
@@ -384,13 +396,16 @@ export async function executeTask(root: string, task: TaskEnvelope, options: Exe
         const result = externalAwaitingResult(assignment, `Harness ${assignment.harness} surface ${assignment.surface ?? 'unknown'} requires manual/platform integration or is unavailable on this workstation.${prepared.blocker ? ` ${prepared.blocker}` : ''}`);
         manifest.results.push(result); pendingExternal.push(assignment); save(); continue;
       }
+      if (adapter.id !== assignment.harness || adapter.provider !== assignment.provider) {
+        manifest.results.push(blockedResult(assignment, `Configured assignment ${assignment.harness}/${assignment.provider} does not match the installed adapter ${adapter.id}/${adapter.provider}. The provider was not started or probed.`));
+        save(); continue;
+      }
 
       const readinessProblem = await providerReadinessProblem(root, assignment, adapter, options.isHarnessTrusted);
       if (readinessProblem) {
         manifest.results.push({ ...externalAwaitingResult(assignment, readinessProblem), status: 'blocked', recommendation: 'changes_required' });
         save(); continue;
       }
-
       let cwd = root;
       let assignmentWorktree: WorktreeHandle | undefined;
       if (assignment.authority.includes('modify_worktree')) {

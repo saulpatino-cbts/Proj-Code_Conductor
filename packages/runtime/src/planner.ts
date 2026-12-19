@@ -66,6 +66,9 @@ function inheritedRoles(risks: RiskDocument, risk: RiskClass, seen = new Set<Ris
   const base = entry.inherits ? inheritedRoles(risks, entry.inherits, seen) : [];
   return [...new Set([...base, ...(entry.required_roles ?? [])])];
 }
+export function requiredRolesForRisk(root: string, risk: RiskClass): string[] {
+  return inheritedRoles(load<RiskDocument>(root, 'risk'), risk);
+}
 function authorityFor(role: RoleDefinition): string[] {
   const authority = ['observe', 'recommend'];
   if (role.may_modify_code) authority.push('modify_worktree');
@@ -122,9 +125,8 @@ export interface TaskPlan { planReview: PlanReviewSnapshot; runId: string; task:
 
 export function planTask(root: string, task: TaskEnvelope, options: PlanOptions = {}): TaskPlan {
   const roles = load<RolesDocument>(root, 'roles');
-  const risks = load<RiskDocument>(root, 'risk');
   const capabilities = load<CapabilityDocument>(root, 'capabilities');
-  const requiredRoles = inheritedRoles(risks, task.risk);
+  const requiredRoles = requiredRolesForRisk(root, task.risk);
   const requestedSpecializations = inferredSpecializations(task, capabilities);
   const available = options.availableHarnesses;
   const assignments: AgentAssignment[] = [];
@@ -136,6 +138,11 @@ export function planTask(root: string, task: TaskEnvelope, options: PlanOptions 
     if (!role) throw new Error(`Role ${roleName} is not defined.`);
     const preferred = role.preferred_harnesses ?? Object.keys(capabilities.harnesses);
     let candidates = preferred.filter((harness) => capabilities.harnesses[harness]);
+    const independenceThreshold = role.constraints?.different_provider_from_builder_when_risk_at_least;
+    if (builderProvider && independenceThreshold && riskAtLeast(task.risk, independenceThreshold)) {
+      candidates = candidates.filter((harness) => capabilities.harnesses[harness]?.provider !== builderProvider);
+    }
+    const eligible = candidates;
     if (available) {
       candidates = candidates.filter((harness) => {
         const capability = capabilities.harnesses[harness];
@@ -143,10 +150,8 @@ export function planTask(root: string, task: TaskEnvelope, options: PlanOptions 
         return !requiresWorkstationClient(capability) || available.has(harness);
       });
     }
-    const independenceThreshold = role.constraints?.different_provider_from_builder_when_risk_at_least;
-    if (builderProvider && independenceThreshold && riskAtLeast(task.risk, independenceThreshold)) {
-      candidates = candidates.filter((harness) => capabilities.harnesses[harness]?.provider !== builderProvider);
-    }
+    // Keep unavailable high-risk roles visible for a manual handoff, never as completed work.
+    if (!candidates.length && riskAtLeast(task.risk, 'R3')) candidates = eligible;
     candidates = orderBySpecialization(candidates, capabilities, requestedSpecializations);
     const harness = candidates[0];
     if (!harness) throw new Error(`No eligible harness is available for role ${roleName}.`);

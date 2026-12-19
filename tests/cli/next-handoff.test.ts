@@ -52,6 +52,40 @@ describe('ccon next and ccon handoff', () => {
     expect(unknown.stderr).toContain('A-9 is not part of RUN-EVIL');
   });
 
+  it.each(['R3', 'R4'] as const)('carries blocked %s Kiro work from next to an actionable manual handoff', (risk) => {
+    const kiro = { ...reviewer, agentId: 'spec_lead-kiro', role: 'spec_lead', provider: 'aws', harness: 'kiro', surface: 'acp', dependsOn: ['A-1'] };
+    const runId = `RUN-${risk}`;
+    const run: RunManifest = {
+      runId,
+      task: { ...task, risk, objective: 'Design an AWS architecture', acceptanceCriteria: ['Document recovery and cost trade-offs'], repository: resolve('.') },
+      assignments: [{ ...reviewer, id: 'A-1', role: 'researcher' }, kiro],
+      results: [{ ...manifest.results[0]!, agentId: kiro.agentId, role: kiro.role, provider: kiro.provider, harness: kiro.harness, surface: kiro.surface, status: 'blocked', findings: [], blockers: ['Harness kiro surface acp has not passed Code Conductor workstation read smoke validation for its installed version (2.0).'] }],
+      approvals: [{ requestDigest: 'f'.repeat(64), action: 'deployment', runId, taskId: task.id, recipient: 'cloud', revision: 'b'.repeat(40), status: 'missing', approver: 'none', requestedAt: task.createdAt, summary: 'Deployment approval' }],
+      gates: [],
+    };
+    store(run.runId, run);
+    const next = cli('next', '--run', run.runId, '--json');
+    expect(next.status).toBe(0);
+    const actions = (JSON.parse(next.stdout) as { nextActions: Array<{ kind: string; argv?: string[][] }> }).nextActions;
+    expect(actions.map((action) => action.kind)).toContain('validate_harness');
+    const argv = actions.find((action) => action.kind === 'manual_handoff')?.argv?.[0];
+    expect(argv).toEqual(['ccon', 'handoff', '--run', runId, '--assignment', 'A-2']);
+
+    const handoff = cli(...argv!.slice(1));
+    expect(handoff.status).toBe(0);
+    expect(handoff.stderr).toContain('Manual handoff');
+    expect(handoff.stdout).toContain('Objective: Design an AWS architecture');
+    expect(handoff.stdout).toContain('Acceptance criteria: Document recovery and cost trade-offs');
+    expect(handoff.stdout).toContain(`Run risk: ${risk}. Roles recorded in run: ["researcher","spec_lead"]`);
+    expect(handoff.stdout).toContain('Current policy required roles: ["researcher","spec_lead","builder","challenger","security_reviewer","validator","github_gatekeeper","finalizer"]');
+    expect(handoff.stdout).toContain('Missing from run: ["builder","challenger","security_reviewer","validator","github_gatekeeper","finalizer"]');
+    expect(handoff.stdout).toContain('Unmet dependencies: ["A-1"]');
+    expect(handoff.stdout).toContain('"action":"deployment","status":"missing"');
+    expect(handoff.stdout).toContain('Next safe action: resolve unmet dependencies and obtain any required human approvals');
+    expect(handoff.stdout).toContain('does not establish that a named specialist ran');
+    expect(handoff.stdout).toContain('does not authorize GitHub or cloud changes');
+  });
+
   it('prints errors that carry run text through printable(), and --json without raw format characters', () => {
     const hostile = 'x\u001b]0;PWNED\u0007\u001b[2J';
     store('RUN-HOSTILE', { ...manifest, runId: hostile, handoffs: [{ id: 'HP-12345678', to: 'A-2', sha256: 'c'.repeat(64), expiresAt: '2099-01-01T00:00:00.000Z' }] });

@@ -28,6 +28,15 @@ class LearningReviewer extends WritingAdapter {
 }
 
 describe('the result contract in the prompt, and a retry that knows why it was rejected', () => {
+  it('includes task constraints for the initial assignment and retry', () => {
+    const task = { ...createTask('Fix the parser', 'R1'), constraints: ['No cloud changes', 'Preserve existing source'] };
+    const assignment = { id: 'A-1', taskId: task.id, agentId: 'builder-claude', role: 'builder', stance: 'constructive', provider: 'anthropic', harness: 'claude', surface: 'cli', billingChannel: 'subscription', authority: ['modify_worktree'], dependsOn: [] } as const;
+    for (const prompt of [
+      assignmentPrompt(task, assignment),
+      assignmentPrompt(task, assignment, undefined, [], { attempt: 2, rejection: 'invalid result' }),
+    ]) expect(prompt).toContain('Constraints: No cloud changes | Preserve existing source');
+  });
+
   it('spells out the enumerations and shapes with a valid example, before the final-line instruction', () => {
     const task = createTask('Fix the parser', 'R1');
     const assignment = { id: 'A-2', taskId: task.id, agentId: 'reviewer-claude', role: 'reviewer', stance: 'critical', provider: 'anthropic', harness: 'claude', surface: 'cli', billingChannel: 'subscription', authority: ['observe', 'review'], dependsOn: [] } as const;

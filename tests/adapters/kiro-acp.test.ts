@@ -1,7 +1,13 @@
-import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
 import { KiroAcpAdapter } from '../../packages/adapters/src/index.js';
+import { RunStore } from '../../packages/evidence/src/index.js';
+import { createTask, executeTask } from '../../packages/runtime/src/index.js';
+import { providerReadinessProblem } from '../../packages/runtime/src/provider-readiness.js';
 import type { AgentAssignment, TaskEnvelope } from '../../packages/schemas/src/index.js';
+import { WorkstationStore } from '../../packages/workstation/src/index.js';
 
 const fixture = resolve('tests/fixtures/fake-acp-agent.mjs');
 
@@ -45,6 +51,39 @@ function expectNoPrivilegedClientCapabilities(stderr: string): void {
 }
 
 describe('Kiro ACP adapter', () => {
+  it.each([
+    { name: 'missing smoke evidence', recorded: false, installed: '1.0' },
+    { name: 'stale smoke evidence', recorded: true, installed: '2.0' },
+    { name: 'unknown installed version', recorded: true, installed: undefined },
+  ])('blocks execution with $name', async ({ recorded, installed }) => {
+    const home = mkdtempSync(join(tmpdir(), 'cc-kiro-trust-'));
+    try {
+      const store = new WorkstationStore(join(home, 'workstation.json'));
+      if (recorded) store.record('kiro', 'modify', '1.0', undefined, 'acp');
+      const client = adapter();
+      vi.spyOn(client, 'available').mockReturnValue(true);
+      vi.spyOn(client, 'version').mockReturnValue(installed);
+      const execute = vi.spyOn(client, 'execute');
+      const isHarnessTrusted = (harness: string, mode: 'read' | 'modify', surface?: string, version?: string) =>
+        store.isTrusted(harness, mode, surface ?? 'cli', version);
+      const problem = await providerReadinessProblem(resolve('.'), assignment(), client, isHarnessTrusted);
+      expect(problem).toContain('has not passed Code Conductor workstation modify smoke validation');
+
+      const outcome = await executeTask(resolve('.'), createTask('Plan an AWS architecture', 'R3', resolve('.')), {
+        execute: true,
+        adapters: new Map([['kiro', client]]),
+        store: new RunStore(join(home, 'runs')),
+        isHarnessTrusted,
+      });
+      const specLead = outcome.manifest.results.find((result) => result.role === 'spec_lead');
+      expect(specLead?.status).toBe('blocked');
+      expect(specLead?.blockers[0]).toContain('no verified native execution boundary');
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it('initializes, creates a session, sends a prompt, and collects streamed assistant text', async () => {
     const outcome = await adapter().execute({ task: task(), assignment: assignment(), cwd: resolve('.'), timeoutMs: 5000, prompt: 'NORMAL' });
 

@@ -33,10 +33,14 @@ lists what to do next. The same list appears in `ccon run` output and in the VS 
   changes kept uncommitted in the worktree: review and commit them yourself, because a new
   run would start the provider again. A refused gate run says the gates did not run.
 - **Validate harness**: sign in through the official client, then run
-  `ccon harness-smoke <harness> --mode <read|modify>`.
+  `ccon harness-smoke <harness> --mode <read|modify>`. An untrusted client also
+  offers a person-driven handoff; it does not bypass smoke checks for automation.
 - **Review on GitHub**: the Copilot/GitHub gatekeeper is a GitHub platform step.
 - **Complete manually**: `ccon handoff --run <runId> --assignment <id>`. It prints only the
-  prompt on stdout and the guidance on stderr. Pasting the prompt into a client is your own
+  prompt and run context on stdout and the guidance on stderr. The context distinguishes roles
+  recorded in the run from current policy-required roles and missing roles; policy may have
+  changed since the run. It lists unmet dependencies and recorded approval statuses, not new authorization.
+  A manual or generic client is not proof that a named pack specialist ran. Pasting the prompt into a client is your own
   disclosure decision. On a terminal, control and format characters in the prompt are
   replaced; redirect stdout for the exact bytes. For an assignment that changes files, work
   in an isolated branch or worktree. The command is shown only for plain run and

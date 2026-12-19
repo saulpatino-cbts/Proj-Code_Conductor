@@ -5,6 +5,101 @@ Implements I05 from #32/#37. Decision: D-063. Contract: `HandoffPacket` in
 
 ## Handoff packets
 
+Every assignment prompt includes the task's constraints, including the first assignment
+and retries. These are instructions to the recipient, not a sandbox or proof that
+external operations are technically blocked.
+
+## Review a new R3 assignment
+
+`ccon prepare-assignment <assignment.json>` inspects a **new**, separate R3
+assignment and prints its exact contents, configured R3 roles, source snapshot
+and review SHA-256.
+The historical manifest is read only as provenance; its objective, results and
+approvals do not authorize the new work. The command starts no provider and
+creates no worktree. It does not import uncommitted changes or patch files.
+
+The JSON input must have exactly these fields (use actual local paths and full
+lowercase Git commit IDs). Relative manifest and repository paths are resolved
+from the assignment JSON file. Leading and trailing whitespace in text values is
+normalized before review and hashing.
+
+```json
+{
+  "objective": "New assignment objective",
+  "acceptanceCriteria": ["Explicit acceptance criterion"],
+  "constraints": ["No cloud changes"],
+  "risk": "R3",
+  "provenance": { "manifest": "C:\\path\\to\\original-manifest.json" },
+  "source": {
+    "repository": "C:\\path\\to\\repository",
+    "base": "FULL_BASE_COMMIT_ID",
+    "commit": "FULL_SOURCE_COMMIT_ID"
+  }
+}
+```
+
+Both commits must exist in the specified repository, and the base must be an
+ancestor of the source commit. The source must already include every intended
+change: uncommitted and ignored files are not included. Intake checks every path in the committed source tree and the changed history
+for sensitive paths, scans every regular file in the source tree for
+credential-looking strings, refuses source symlinks and gitlinks, and binds Git
+control state and packaged/user/workspace policy source hashes. These checks
+are bounded and do not guarantee that all secrets or unsafe content are found.
+They inspect Git objects, not the bytes a future checkout would produce through
+filters or platform transformations.
+
+Review the printed assignment, source paths and digest. After review,
+`ccon prepare-assignment <assignment.json> --verify <review-sha256>` rereads
+and rechecks the inputs. A match is **not approval**. This command is
+review-only: there is no execution or patch-import path from it. Existing
+provider adapters do not enforce a local-only, no-cloud boundary, so an R3
+assignment cannot currently be executed through `ccon run`. The runtime blocks
+every R3 assignment before it can start a provider, gate command, worktree or
+approval request; manual handoff remains available.
+Worktree isolation, an enforceable provider boundary, binding this digest to
+fresh action-specific human approvals, and revalidation immediately before a
+provider starts remain required before execution can be supported.
+
+## Protected-runner approval handoff
+
+The provider-independent `ProtectedApprovalGate` in `packages/policy` is a
+separate, one-use authority ledger. Ordinary `ApprovalRecord` values remain
+evidence only and cannot be replayed. The protected runner must supply all of:
+
+- a private ledger directory owned by the runner;
+- a ledger integrity implementation authenticated by an OS-managed protected
+  principal (`authenticate`/`verify`); a caller-writable digest, file or
+  plaintext test key is not a production trust source;
+- an independently verified effective runner profile `{id, sha256,
+  identitySha256}` and a `isRunnerProfileTrusted` callback that reads that
+  verification's authority;
+- the exact protected action, run/task/assignment, repository, base commit and
+  tree, source commit and tree, and reviewed assignment SHA-256;
+- a fresh `approvalId` returned by `issue`; and
+- the same exact context to `consume`, immediately before its protected action.
+
+Issuance requires a new interactive decision through the existing
+`ApprovalGate`; the reviewed descriptor is not approval. Consumption renames
+the private ledger entry atomically, so one exact approval succeeds and every
+replay fails. A mismatch, expiry or untrusted profile does not consume the
+entry. `now === expiresAt` is expired. Trust-authority or integrity failures
+default to denial, and unauthenticated or tampered entries are refused.
+Missing profiles or ledger authentication default to denial. The gate does not start a provider,
+materialize a worktree, establish OS/network/filesystem isolation, or connect
+to `executeTask`. That integration belongs only after a separate runner proves
+its boundary and accepts these bindings.
+
+The local offline fixture does not establish a production runner boundary. A
+protected OS-managed launcher and approval principal and delegated resource
+limits were not available on the evaluated host. A future remote or managed
+runner must provide these controls, a protected ledger, independently verified
+effective profile and identity, filesystem, network and credential isolation,
+and immediate pre-action revalidation. Remote model access requires network
+egress and is incompatible with a fully offline network boundary; it needs a
+separately designed and verified egress policy. Until those controls are
+verified together, production trust remains unavailable and R3 execution stays
+blocked.
+
 When an assignment depends on completed work, such as a reviewer or challenger after the
 builder, Architect Code Conductor builds a versioned **handoff packet** for that one recipient.
 Only the assignments it depends on contribute. The packet records:

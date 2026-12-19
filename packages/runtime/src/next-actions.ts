@@ -197,6 +197,15 @@ export function nextActions(manifest: RunManifest, options: NextActionOptions = 
   const worktrees = recordedAgentWorktrees(manifest, options.worktreeRoot);
   const gitStopped = stoppedForGitControl(manifest);
 
+  const manualAction = (result: AgentResult, assignment: AgentAssignment | undefined): NextAction => {
+    const modifies = assignment?.authority?.includes('modify_worktree');
+    const detail = `This is a person-driven handoff, not evidence that a named specialist ran. Check dependencies and required approvals before acting.${modifies ? ' Work in an isolated branch or worktree, never in a checkout that holds other work.' : ''} Print the task context and choose an appropriate client yourself; record any outcome separately.`;
+    const action = { kind: 'manual_handoff' as const, title: `Complete ${label(assignment, result)} manually`, detail, surface: 'manual' as const, assignmentId: result.assignmentId, evidenceIds: [] };
+    return PLAIN_ID.test(manifest.runId) && PLAIN_ID.test(result.assignmentId)
+      ? withCommands(action, [['ccon', 'handoff', '--run', manifest.runId, '--assignment', result.assignmentId]])
+      : { ...action, detail: `${detail} (No command is shown because the run or assignment identifier is not plain.)` };
+  };
+
   for (const result of manifest.results ?? []) {
     const assignment = assignments.get(result.assignmentId);
     const refused = approvals.find((record) => record.assignmentId === result.assignmentId && record.status !== 'approved');
@@ -213,6 +222,7 @@ export function nextActions(manifest: RunManifest, options: NextActionOptions = 
       };
       // The harness name comes from the run record; only a plain name goes into a command.
       actions.push(PLAIN_ID.test(harness) ? withCommands(action, [['ccon', 'harness-smoke', harness, '--mode', mode]]) : { ...action, detail: `${action.detail} (No command is shown because the harness name is not plain.)` });
+      actions.push(manualAction(result, assignment));
       continue;
     }
     if (result.status === 'blocked' && (blockers.includes(CLIENT_NOT_SIGNED_IN) || blockers.includes(CLIENT_BILLS_SEPARATELY))) {
@@ -231,13 +241,7 @@ export function nextActions(manifest: RunManifest, options: NextActionOptions = 
       if ((assignment?.harness ?? result.harness) === 'copilot-github') {
         actions.push({ kind: 'github_review', title: 'Review the change on GitHub', detail: 'GitHub review (Copilot review, required checks, branch protection) is the native gate. Push the agent branch and open a draft pull request yourself, then review there.', surface: 'github', assignmentId: result.assignmentId, evidenceIds: [] });
       } else {
-        const modifies = assignment?.authority?.includes('modify_worktree');
-        const detail = `No supported unattended surface is available for this assignment. Print its exact prompt and run it yourself in the official client.${modifies ? ' It changes files: work in an isolated branch or worktree (for example `git worktree add`), never in a checkout that holds other work (AGENTS.md §6).' : ''} To keep the outcome with Code Conductor's evidence, record it as a RunManifest file and bring it in with \`ccon import\`.`;
-        const action = { kind: 'manual_handoff' as const, title: `Complete ${label(assignment, result)} manually`, detail, surface: 'manual' as const, assignmentId: result.assignmentId, evidenceIds: [] };
-        // Only plain identifiers go into a command; anything else could break out of shell quoting.
-        actions.push(PLAIN_ID.test(manifest.runId) && PLAIN_ID.test(result.assignmentId)
-          ? withCommands(action, [['ccon', 'handoff', '--run', manifest.runId, '--assignment', result.assignmentId]])
-          : { ...action, detail: `${detail} (No command is shown because the run or assignment identifier is not plain.)` });
+        actions.push(manualAction(result, assignment));
       }
       continue;
     }

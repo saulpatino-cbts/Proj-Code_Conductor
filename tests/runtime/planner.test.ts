@@ -107,6 +107,15 @@ describe('task planner', () => {
     expect(finalizer?.authority).not.toContain('approve');
     expect(finalizer?.authority).not.toContain('merge');
   });
+
+  it.each(['AWS', 'Azure', 'Google Cloud'])('keeps an unavailable R3 spec lead visible for %s without replacing it with a generic client', (cloud) => {
+    const task = createTask(`Design ${cloud} architecture`, 'R3', resolve('.'));
+    const plan = planTask(resolve('.'), task, { availableHarnesses: new Set(['codex', 'claude']) });
+    expect(plan.assignments.find((item) => item.role === 'spec_lead')).toMatchObject({ harness: 'kiro', provider: 'aws', surface: 'acp' });
+    expect(plan.planReview.providers.find((item) => item.harness === 'kiro')?.inventory).toBe('absent');
+    const builder = plan.assignments.find((item) => item.role === 'builder')!;
+    expect(plan.assignments.find((item) => item.role === 'challenger')?.provider).not.toBe(builder.provider);
+  });
 });
 
 describe('R0 composition (AGENTS.md section 5)', () => {

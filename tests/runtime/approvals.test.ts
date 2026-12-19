@@ -2,11 +2,11 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HarnessAdapter, HarnessExecutionOutcome, HarnessExecutionRequest } from '../../packages/adapters/src/index.js';
 import { RunStore } from '../../packages/evidence/src/index.js';
 import type { Approver } from '../../packages/policy/src/index.js';
-import { assertContract, type ApprovalRequest } from '../../packages/schemas/src/index.js';
+import { assertContract, type ApprovalRequest, type RiskClass } from '../../packages/schemas/src/index.js';
 import { WorktreeManager } from '../../packages/git/src/index.js';
 import { createTask, executeTask, GIT_CONTROL_CHANGED } from '../../packages/runtime/src/index.js';
 import { FakeAdapter, git, initRepository, rewriteKeepingTimes, SandboxWorktrees, WritingAdapter } from './fixtures.js';
@@ -24,7 +24,7 @@ class CountingAdapter extends WritingAdapter {
 const temps: string[] = [];
 afterEach(() => { for (const temp of temps.splice(0)) rmSync(temp, { recursive: true, force: true }); });
 
-async function run(approver: Approver | undefined, gateCalls = { count: 0 }, setup: { codex?: CountingAdapter; claude?: CountingAdapter; sandbox?: (repository: string) => void; keepWorktrees?: boolean; gate?: (cwd: string) => void } = {}) {
+async function run(approver: Approver | undefined, gateCalls = { count: 0 }, setup: { codex?: CountingAdapter; claude?: CountingAdapter; sandbox?: (repository: string) => void; keepWorktrees?: boolean; gate?: (cwd: string) => void; risk?: RiskClass } = {}) {
   const temp = mkdtempSync(join(tmpdir(), 'cc-approval-test-'));
   temps.push(temp);
   const codex = setup.codex ?? new CountingAdapter('codex', 'openai');
@@ -33,7 +33,7 @@ async function run(approver: Approver | undefined, gateCalls = { count: 0 }, set
   const worktrees = new SandboxWorktrees(temp);
   setup.sandbox?.(worktrees.sandboxRepository);
   const store = new RunStore(temp);
-  const outcome = await executeTask(resolve('.'), createTask('approval-gated R1 run', 'R1', resolve('.')), {
+  const outcome = await executeTask(resolve('.'), createTask(`approval-gated ${setup.risk ?? 'R1'} run`, setup.risk ?? 'R1', resolve('.')), {
     execute: true, adapters, store, worktrees,
     gateExecutor: (cwd) => { gateCalls.count += 1; setup.gate?.(cwd); return { status: 0, stdout: 'ok', stderr: '' }; },
     isHarnessTrusted: () => true,
@@ -67,6 +67,28 @@ const decideWith = (rule: (request: ApprovalRequest) => boolean, seen: ApprovalR
 });
 
 describe('pre-action approval enforcement (#44)', () => {
+  it('blocks R4 before provider, gate, worktree or approval actions', async () => {
+    const { outcome, codex, claude, gateCalls } = await run(approveAll, undefined, { risk: 'R4' });
+    expect(codex.calls + claude.calls).toBe(0);
+    expect(gateCalls.count).toBe(0);
+    expect(outcome.manifest.approvals).toBeUndefined();
+    expect(outcome.manifest.worktrees).toBeUndefined();
+    expect(outcome.manifest.results).not.toHaveLength(0);
+    expect(outcome.manifest.results.every((result) => result.status === 'blocked' && result.recommendation === 'human_required')).toBe(true);
+    expect(outcome.manifest.results.every((result) => result.blockers.join(' ').includes('R4 production execution is blocked'))).toBe(true);
+  });
+
+  it('blocks every R3 assignment before provider, gate, worktree or approval actions', async () => {
+    const { outcome, codex, claude, gateCalls } = await run(approveAll, undefined, { risk: 'R3' });
+    expect(codex.calls + claude.calls).toBe(0);
+    expect(gateCalls.count).toBe(0);
+    expect(outcome.manifest.approvals).toBeUndefined();
+    expect(outcome.manifest.worktrees).toBeUndefined();
+    expect(outcome.manifest.results).not.toHaveLength(0);
+    expect(outcome.manifest.results.every((result) => result.status === 'blocked' && result.recommendation === 'human_required')).toBe(true);
+    expect(outcome.manifest.results.every((result) => result.blockers.join(' ').includes('no verified native execution boundary'))).toBe(true);
+  });
+
   it('workstation trust alone executes nothing when no approver is available', async () => {
     const { outcome, codex, claude, gateCalls } = await run(undefined);
     expect(codex.calls + claude.calls).toBe(0);
@@ -78,6 +100,16 @@ describe('pre-action approval enforcement (#44)', () => {
     // The fresh builder worktree held nothing and is removed with its branch.
     expect(outcome.worktrees).toHaveLength(0);
     assertContract('RunManifest', outcome.manifest);
+  });
+
+  it('rejects an adapter whose id is substituted under an assignment harness key', async () => {
+    const substituted = new CountingAdapter('generic-agent', 'openai');
+    const version = vi.spyOn(substituted, 'version');
+    const { outcome, claude } = await run(approveAll, undefined, { codex: substituted });
+    expect(substituted.calls).toBe(0);
+    expect(version).not.toHaveBeenCalled();
+    expect(claude.calls).toBe(0);
+    expect(outcome.manifest.results[0]?.blockers.join(' ')).toContain('does not match the installed adapter');
   });
 
   it('records every approved action with bound, non-secret evidence', async () => {
