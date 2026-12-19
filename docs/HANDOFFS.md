@@ -60,6 +60,46 @@ Worktree isolation, an enforceable provider boundary, binding this digest to
 fresh action-specific human approvals, and revalidation immediately before a
 provider starts remain required before execution can be supported.
 
+## Protected-runner approval handoff
+
+The provider-independent `ProtectedApprovalGate` in `packages/policy` is a
+separate, one-use authority ledger. Ordinary `ApprovalRecord` values remain
+evidence only and cannot be replayed. The protected runner must supply all of:
+
+- a private ledger directory owned by the runner;
+- a ledger integrity implementation authenticated by an OS-managed protected
+  principal (`authenticate`/`verify`); a caller-writable digest, file or
+  plaintext test key is not a production trust source;
+- an independently verified effective runner profile `{id, sha256,
+  identitySha256}` and a `isRunnerProfileTrusted` callback that reads that
+  verification's authority;
+- the exact protected action, run/task/assignment, repository, base commit and
+  tree, source commit and tree, and reviewed assignment SHA-256;
+- a fresh `approvalId` returned by `issue`; and
+- the same exact context to `consume`, immediately before its protected action.
+
+Issuance requires a new interactive decision through the existing
+`ApprovalGate`; the reviewed descriptor is not approval. Consumption renames
+the private ledger entry atomically, so one exact approval succeeds and every
+replay fails. A mismatch, expiry or untrusted profile does not consume the
+entry. `now === expiresAt` is expired. Trust-authority or integrity failures
+default to denial, and unauthenticated or tampered entries are refused.
+Missing profiles or ledger authentication default to denial. The gate does not start a provider,
+materialize a worktree, establish OS/network/filesystem isolation, or connect
+to `executeTask`. That integration belongs only after a separate runner proves
+its boundary and accepts these bindings.
+
+The local offline fixture does not establish a production runner boundary. A
+protected OS-managed launcher and approval principal and delegated resource
+limits were not available on the evaluated host. A future remote or managed
+runner must provide these controls, a protected ledger, independently verified
+effective profile and identity, filesystem, network and credential isolation,
+and immediate pre-action revalidation. Remote model access requires network
+egress and is incompatible with a fully offline network boundary; it needs a
+separately designed and verified egress policy. Until those controls are
+verified together, production trust remains unavailable and R3 execution stays
+blocked.
+
 When an assignment depends on completed work, such as a reviewer or challenger after the
 builder, Architect Code Conductor builds a versioned **handoff packet** for that one recipient.
 Only the assignments it depends on contribute. The packet records:

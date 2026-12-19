@@ -7,7 +7,10 @@ export interface AgentAssignment { id: string; taskId: string; agentId: string; 
 export interface Evidence { id: string; kind: 'repository' | 'test' | 'documentation' | 'tool' | 'human' | 'agent_output' | 'other'; source: string; summary: string; uri?: string; sha256?: string }
 export interface Finding { id: string; severity: 'info' | 'low' | 'medium' | 'high' | 'critical'; summary: string; evidenceIds: string[]; blocking: boolean }
 export interface GateResult { blocking?: boolean; gate: string; status: 'passed' | 'failed' | 'skipped'; evidenceIds: string[]; summary?: string }
+/** Runtime observation, not proof of isolation or authority for a later action. */
+export interface ContainmentRecord { status: 'not_verified'; decision: 'risk_accepted' | 'not_accepted'; missingControls: string[]; approvalDigest?: string; repository?: string; revision?: string; tree?: string; taskDigest?: string; assignmentDigest?: string; approver?: string; decidedAt?: string }
 export interface AgentResult { taskId: string; assignmentId: string; agentId: string; role: string; stance: Stance; provider: string; harness: string; surface?: string; billingChannel: BillingChannel; status: 'completed' | 'awaiting_external' | 'blocked' | 'failed' | 'cancelled'; changes: string[]; tests: GateResult[]; evidence: Evidence[]; findings: Finding[]; risks: string[]; blockers: string[]; recommendation: 'continue' | 'review' | 'changes_required' | 'ready' | 'human_required'; notVerified?: string[];
+  containment?: ContainmentRecord;
   /** Recorded by the runtime, never by the agent: when Code Conductor started and finished the assignment. Absent in older runs. */
   startedAt?: string; endedAt?: string;
   /** Recorded by the runtime: the assignment needs a person (its recommendation is `human_required` or it awaits an external step). Absent in older runs. */
@@ -33,7 +36,7 @@ export interface HandoffPacket {
   version: 1; id: string; runId: string; taskId: string;
   from: HandoffParty[]; to: HandoffParty;
   createdAt: string; expiresAt: string;
-  context: { objective: string; acceptanceCriteria: string[]; constraints: string[]; reportedChanges: string[]; notVerified: string[]; risks: string[] };
+  context: { objective: string; acceptanceCriteria: string[]; constraints: string[]; reportedChanges: string[]; notVerified: string[]; risks: string[]; containment?: ContainmentRecord[] };
   priorFindings: Finding[];
   disagreements: Disagreement[];
   provenance: { repository: string; revision: string; tree: string; evidenceIds: string[] };
