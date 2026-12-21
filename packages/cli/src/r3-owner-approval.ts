@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFileSync, rmSync, statSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { conductorTempDirectory } from '@code-conductor/core/home';
 import { ProtectedApprovalGate, type Approver, type ProtectedLedgerIntegrity, type ProtectedRunApprovalContext, type ProtectedRunnerProfile } from '@code-conductor/policy';
@@ -69,9 +69,17 @@ export function r3BindingSha256(binding: R3GrantBinding): string {
 
 function readConfig(harnessRoot: string): Record<string, unknown> {
   const path = join(harnessRoot, 'r3-harness.config.json');
-  const stat = statSync(path);
-  if (!stat.isFile() || stat.size > MAX_CONFIG_BYTES) throw new Error('Harness config is not a bounded regular file.');
-  return JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, '')) as Record<string, unknown>;
+  // Check and read through one descriptor so the file cannot be swapped in between.
+  const fd = openSync(path, 'r');
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > MAX_CONFIG_BYTES) throw new Error('Harness config is not a bounded regular file.');
+    const text = readFileSync(fd, 'utf8');
+    if (Buffer.byteLength(text, 'utf8') > MAX_CONFIG_BYTES) throw new Error('Harness config is not a bounded regular file.');
+    return JSON.parse(text.replace(/^\uFEFF/, '')) as Record<string, unknown>;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 const field = (value: unknown, name: string): unknown => (value && typeof value === 'object' ? (value as Record<string, unknown>)[name] : undefined);

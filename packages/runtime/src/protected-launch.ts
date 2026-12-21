@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { exactCommitTree, readCommittedTreeBlobs, redactSecrets, type CommittedBlob } from '@code-conductor/git';
 import type { ProtectedApprovalGate, ProtectedRunApprovalContext, ProtectedRunnerProfile } from '@code-conductor/policy';
@@ -235,8 +235,18 @@ function stagedFiles(root: string): { files: Map<string, StagedEntry>; directori
       if (stat.isSymbolicLink()) throw new Error(`Staged snapshot contains a link: ${relative}`);
       if (stat.isDirectory()) { directories.add(relative); walk(path, relative); continue; }
       if (!stat.isFile()) throw new Error(`Staged snapshot contains a special file: ${relative}`);
-      if (files.size >= MAX_SNAPSHOT_FILES || (total += stat.size) > MAX_SNAPSHOT_BYTES) throw new Error('Staged snapshot exceeds its bounds.');
-      files.set(relative, { bytes: readFileSync(path), executable: (stat.mode & 0o111) !== 0 });
+      // Check and read through one descriptor so the file cannot be swapped in between.
+      const fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+      try {
+        const opened = fstatSync(fd);
+        if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino) throw new Error(`Staged snapshot file changed while it was read: ${relative}`);
+        if (files.size >= MAX_SNAPSHOT_FILES || (total += opened.size) > MAX_SNAPSHOT_BYTES) throw new Error('Staged snapshot exceeds its bounds.');
+        const bytes = readFileSync(fd);
+        if (bytes.length !== opened.size) throw new Error(`Staged snapshot file changed while it was read: ${relative}`);
+        files.set(relative, { bytes, executable: (opened.mode & 0o111) !== 0 });
+      } finally {
+        closeSync(fd);
+      }
     }
   };
   walk(root, '');
