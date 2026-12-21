@@ -360,6 +360,10 @@ try {
     Assert ($first.backend -eq 'windows-sandbox' -and $first.guest.resultImported -and $first.guest.hashVerified -and $first.guest.observedSha256 -eq $hash) 'guest re-verified the approved bytes'
     Assert ($first.guest.probes.evidence -eq 'mocked' -and $first.guest.probes.network.blocked -and $first.guest.probes.network.attempted -eq 0) 'probes mocked, none attempted'
     Assert ($null -ne $first.sandbox.renderedSha256 -and $first.isolation.noNetwork.passed -and $first.isolation.noSharedMounts.passed -and $first.isolation.noHostControlInterfaces.passed) 'rendered sandbox config passed its checks'
+    # PowerShell 7 ConvertFrom-Json yields [DateTime] for ISO strings and [long] for integers; the schema check must accept both.
+    $first.startedAt = [DateTime]::UtcNow; $first.endedAt = [DateTime]::UtcNow; $first.output.bytes = [long]$first.output.bytes
+    $pwsh7Errors = @(Test-SchemaNode $first $Schema '$')
+    Assert ($pwsh7Errors.Count -eq 0) ('PowerShell 7 value types match the schema: ' + ($pwsh7Errors -join '; '))
     $replay = Invoke-Harness $root $hash $id
     Assert ($replay.outcome.stopReason -eq 'approval' -and $replay.outcome.status -eq 'refused' -and -not $replay.approval.consumed) 'replay refused'
   }
