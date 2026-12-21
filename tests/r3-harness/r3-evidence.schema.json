@@ -1,0 +1,179 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/saulpatinojr/Proj-Code_Conductor/tests/r3-harness/r3-evidence.schema.json",
+  "title": "R3 synthetic harness evidence",
+  "description": "One record per harness invocation. SYNTHETIC only; never evidence that R3 execution is enabled.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "label", "r3ExecutionEnabled", "runId", "mode", "host", "inputs", "config", "backend", "sandbox", "guest", "approval", "snapshot", "isolation", "workload", "limits", "outcome", "output", "cleanup", "startedAt", "endedAt"],
+  "definitions": {
+    "sha256OrNull": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
+    "probe": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["attempted", "blocked", "detail"],
+      "properties": {
+        "attempted": { "type": "integer", "minimum": 0 },
+        "blocked": { "type": ["boolean", "null"], "description": "true means the attempt from inside the guest failed, as required." },
+        "detail": { "type": "string", "maxLength": 512 }
+      }
+    },
+    "control": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["passed", "detail"],
+      "properties": {
+        "passed": { "type": ["boolean", "null"] },
+        "detail": { "type": "string", "maxLength": 512 }
+      }
+    }
+  },
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "label": { "const": "SYNTHETIC" },
+    "r3ExecutionEnabled": { "const": false },
+    "runId": { "type": "string", "pattern": "^[a-f0-9-]{36}$" },
+    "mode": { "enum": ["dry-run", "real"] },
+    "host": { "type": "string", "maxLength": 256 },
+    "inputs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["approvedSnapshotSha256", "approvalId", "timeoutSeconds", "maxOutputBytes"],
+      "properties": {
+        "approvedSnapshotSha256": { "$ref": "#/definitions/sha256OrNull" },
+        "approvalId": { "type": ["string", "null"], "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$" },
+        "timeoutSeconds": { "type": ["integer", "null"] },
+        "maxOutputBytes": { "type": ["integer", "null"] }
+      }
+    },
+    "config": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["loaded", "sha256"],
+      "properties": {
+        "loaded": { "type": "boolean" },
+        "sha256": { "$ref": "#/definitions/sha256OrNull" }
+      }
+    },
+    "backend": { "enum": ["windows-sandbox", "hyper-v", null], "description": "The one backend configured for this run; null when the config did not load." },
+    "sandbox": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["templateSha256", "runnerSha256", "renderedSha256"],
+      "properties": {
+        "templateSha256": { "$ref": "#/definitions/sha256OrNull" },
+        "runnerSha256": { "$ref": "#/definitions/sha256OrNull" },
+        "renderedSha256": { "$ref": "#/definitions/sha256OrNull" }
+      }
+    },
+    "guest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["resultImported", "hashVerified", "observedSha256", "probes"],
+      "properties": {
+        "resultImported": { "type": "boolean" },
+        "hashVerified": { "type": ["boolean", "null"], "description": "In-guest SHA-256 check of the imported snapshot against the approved digest." },
+        "observedSha256": { "$ref": "#/definitions/sha256OrNull" },
+        "probes": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["evidence", "network", "hostShare", "credentials"],
+          "properties": {
+            "evidence": { "enum": ["mocked", "observed", "not-run"], "description": "'observed' is self-reported by the pinned runner inside the guest; 'mocked' never proves isolation." },
+            "network": { "$ref": "#/definitions/probe" },
+            "hostShare": { "$ref": "#/definitions/probe" },
+            "credentials": { "$ref": "#/definitions/probe" }
+          }
+        }
+      }
+    },
+    "approval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "matched", "consumed", "authenticated", "bindingSha256", "approver", "grantId"],
+      "properties": {
+        "kind": { "enum": ["dry-run-ledger", "owner-interactive", null], "description": "Dry runs use the plain test ledger; real mode accepts only the owner's live answer from the ccon r3-approve broker. null when the run stopped before approval." },
+        "matched": { "type": "boolean" },
+        "consumed": { "type": "boolean" },
+        "authenticated": { "const": false, "description": "The harness does not cryptographically verify the broker's answer. Authority comes from the owner typing the confirmation code at an interactive terminal; the broker's one-use grant is authenticated only inside its own process." },
+        "bindingSha256": { "$ref": "#/definitions/sha256OrNull", "description": "Digest of the snapshot, operation, timeout, output cap and runner profile the owner approved." },
+        "approver": { "enum": ["interactive-terminal", null], "description": "Set only when the owner approved in an interactive terminal." },
+        "grantId": { "type": ["string", "null"], "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$", "description": "The broker's one-use grant id, already claimed. Evidence only, never reusable as approval." }
+      }
+    },
+    "snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["observedSha256", "verifiedBeforeImport", "stagedCopySha256"],
+      "properties": {
+        "observedSha256": { "$ref": "#/definitions/sha256OrNull" },
+        "verifiedBeforeImport": { "type": "boolean" },
+        "stagedCopySha256": { "$ref": "#/definitions/sha256OrNull" }
+      }
+    },
+    "isolation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["evidence", "noNetwork", "noSharedMounts", "noCredentials", "noHostControlInterfaces"],
+      "properties": {
+        "evidence": { "enum": ["mocked", "configured", "observed", "not-checked"], "description": "'observed' comes from reading a real Hyper-V guest; 'configured' from the rendered Windows Sandbox file; 'mocked' never proves isolation." },
+        "noNetwork": { "$ref": "#/definitions/control" },
+        "noSharedMounts": { "$ref": "#/definitions/control" },
+        "noCredentials": { "$ref": "#/definitions/control" },
+        "noHostControlInterfaces": { "$ref": "#/definitions/control" }
+      }
+    },
+    "workload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind"],
+      "properties": {
+        "id": { "type": ["string", "null"], "maxLength": 128 },
+        "kind": { "enum": ["synthetic", null] }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["timeoutEnforced", "outputCapEnforced"],
+      "properties": {
+        "timeoutEnforced": { "type": "boolean" },
+        "outputCapEnforced": { "type": "boolean" }
+      }
+    },
+    "outcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "stopReason", "message"],
+      "properties": {
+        "status": { "enum": ["completed", "stopped", "refused", "error"] },
+        "stopReason": { "enum": ["none", "invalid-input", "config", "host-not-allowed", "approval", "hash-mismatch", "isolation", "timeout", "output-cap", "workload-failed", "backend", "internal"] },
+        "message": { "type": "string", "maxLength": 1024 },
+        "exitCode": { "type": ["integer", "null"] }
+      }
+    },
+    "output": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["untrusted", "bytes", "truncated", "sha256"],
+      "properties": {
+        "untrusted": { "const": true },
+        "bytes": { "type": "integer", "minimum": 0 },
+        "truncated": { "type": "boolean" },
+        "sha256": { "$ref": "#/definitions/sha256OrNull" }
+      }
+    },
+    "cleanup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["guestDisposed", "descendantsStopped", "stagingRemoved"],
+      "properties": {
+        "guestDisposed": { "type": "boolean" },
+        "descendantsStopped": { "type": "boolean" },
+        "stagingRemoved": { "type": "boolean" }
+      }
+    },
+    "startedAt": { "type": "string", "format": "date-time" },
+    "endedAt": { "type": "string", "format": "date-time" }
+  }
+}

@@ -302,6 +302,11 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   change was performed during these implementation slices.
 - PR creation and merge are owner-authorized after required checks; runtime
   provider/disclosure/commit/deployment approvals remain action-specific.
+- R3 execution remains blocked. A fail-closed protected launch boundary
+  (exact staged committed bytes, one-use grant bound to the full launch binding,
+  recheck before and after atomic consumption) exists but is not wired to
+  `ccon run`, and no isolated backend qualified on the evaluated host; its
+  tests use mocked backends only ([details](HANDOFFS.md#protected-launch-boundary-fail-closed)).
 
 ## Incremental knowledge parsing follow-up
 

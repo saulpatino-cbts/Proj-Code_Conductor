@@ -100,6 +100,91 @@ separately designed and verified egress policy. Until those controls are
 verified together, production trust remains unavailable and R3 execution stays
 blocked.
 
+## Protected launch boundary (fail closed)
+
+`launchProtectedRun` in `packages/runtime/src/protected-launch.ts` is the only
+place a protected R3 launch could start. It is not connected to `executeTask`,
+`ccon run` or any CLI command; the runtime still blocks every R3 assignment
+before any provider, gate, worktree or approval request, and R4 stays blocked.
+
+- **Exact staged bytes.** `stageCommittedSnapshot` writes the raw committed blob
+  bytes of the reviewed source tree (read with `git cat-file`, never a checkout,
+  so no clean/smudge filter, attribute or line-ending conversion applies) into a
+  new private directory and hashes every file back to its Git object id. Links,
+  gitlinks, unsafe paths and oversize trees are refused.
+- **One binding.** `ProtectedLaunchBinding` names the run, task and assignment,
+  repository, base and source commits and trees, reviewed-assignment SHA-256,
+  staged-snapshot SHA-256, a fixed operation and its fixed arguments
+  (`PROTECTED_OPERATIONS`; only `synthetic-canary` exists), policy, guest image
+  and toolchain digests, runtime and output limits, and the effective runner
+  profile. Its SHA-256 is carried in the `ProtectedApprovalGate` request as
+  `launchBinding`, so the human decision and one-use grant cover all of it.
+- **Effective runner profile.** The profile digest is the SHA-256 of the
+  backend's qualification record, which also carries the launcher identity
+  digest. A backend qualifies only with `observed` host evidence for every control: no guest network, no shared mounts, no
+  credentials, no host control interfaces, a disposable guest, bounded runtime,
+  bounded output and descendant termination. `mocked` and `unavailable`
+  evidence never qualify, and the independent trust authority must still vouch
+  for the exact profile at issue and at consumption.
+- **Launch order.** Validate the binding; qualify the backend; re-derive the
+  reviewed assignment, policy and trees from their sources and re-hash the
+  staged directory against the repository (files, executable bits on
+  non-Windows hosts, directories and a non-link root); atomically consume the
+  grant outside the guest; requalify the backend and recheck everything again;
+  then start exactly one bounded launch. The backend receives the frozen bytes
+  read during that final recheck, never the staging path, and must report the
+  digest of the snapshot it imported. Missing, denied, expired, forged or
+  replayed grants, trust or ledger errors and any drift before consumption
+  block without launching or spending the grant. Drift or a changed backend
+  after consumption, a backend error, a timeout, an unconfirmed import or
+  unconfirmed guest disposal/descendant termination spend the grant and end
+  the attempt as `blocked` or `ambiguous`; a retry needs a fresh grant.
+- **Residual trust.** Qualification and the launcher identity digest are
+  reported by the backend itself; only the independent runner-profile trust
+  authority makes them trustworthy. A real backend must produce them from
+  host-observed, attested evidence.
+- **Untrusted results.** Guest output is bounded, redacted and labelled
+  untrusted in a redacted audit record.
+
+### Backend evaluation (2026-12-19)
+
+Only one backend type is acceptable: a disposable, offline VM per launch with
+no shared folders, network adapter, credentials or host-control channel. A Git
+worktree, a provider smoke result or a mocked backend does not prove
+isolation. Read-only probes on the evaluated Windows host found no qualifying
+backend:
+
+| Option | Observed | Result |
+|---|---|---|
+| Hyper-V disposable VM (recommended target) | `vmms.exe` and `vmcompute.exe` are present; service state could not be read (`sc.exe query` returned access denied, `Get-Service` saw no service), and `Get-VM` and `hvc list` were denied in the session sandbox | not verifiable from this session; no VM can be created or inspected |
+| Windows Sandbox | `WindowsSandbox.exe` not present | not available |
+| WSL 2 | `wsl --status` returned `Wsl/E_ACCESSDENIED` in the session sandbox; one shared utility VM with default Windows interop and drive mounts, not disposable per launch | not qualifying |
+| Docker Desktop | engine not running; containers share one VM and kernel | not qualifying |
+| QEMU, VirtualBox, VMware | executables not found | not available |
+
+No backend was installed and no host setting was changed. Therefore no
+backend adapter is shipped, `unavailableIsolatedBackend` is the only built-in
+backend, and R3 execution remains blocked. The launch tests use labelled mocked
+backends: they prove binding, recheck, one-use consumption and fail-closed
+ordering, not isolation. Enabling R3 execution still requires a real backend
+whose controls are observed on a host, inert synthetic canary runs against it,
+and separate review.
+
+The owner has since endorsed D-SBX: synthetic R3 verification may use a
+configured, disposable Windows Sandbox guest instead of a dedicated Hyper-V
+host. Under D-SBX the only mapped folders allowed are a per-run read-only input
+folder and a per-run writable output folder. The standalone harness in
+[`tests/r3-harness`](../tests/r3-harness/README.md) implements this backend
+with a pinned `.wsb` template, in-guest negative probes and a void-on-probe
+kill rule. It is dry-run tested only. Windows Sandbox is not enabled on the
+evaluated host, so no D-SBX run has happened, and R3 execution stays blocked.
+This is not dedicated-host isolation, and it covers no live work and no R4.
+The harness's real mode takes approval only from the owner at an interactive
+terminal, through `ccon r3-approve`, immediately before launch. Processes
+without a TTY (CI, piped automation) cannot approve; because an agent driving a
+pseudo-terminal could answer the prompt, the owner must run the canary with no
+agent-driven terminal in use. This approval does not enable R3 in `executeTask`.
+
 When an assignment depends on completed work, such as a reviewer or challenger after the
 builder, Architect Code Conductor builds a versioned **handoff packet** for that one recipient.
 Only the assignments it depends on contribute. The packet records:

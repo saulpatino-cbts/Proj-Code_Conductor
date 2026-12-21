@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "label": "SYNTHETIC",
+  "paths": {
+    "snapshotStore": "state/snapshots",
+    "approvalLedger": "state/approvals",
+    "workRoot": "state/work",
+    "evidence": "state/evidence"
+  },
+  "workload": {
+    "id": "synthetic-canary",
+    "kind": "synthetic",
+    "maxEmitBytes": 10485760,
+    "maxSleepMilliseconds": 600000
+  },
+  "dryRun": {
+    "mockGuest": {
+      "networkAdapters": 0,
+      "sharedMounts": 0,
+      "credentialsPresent": false,
+      "hostControlInterfaces": []
+    },
+    "mockProbes": {
+      "networkBlocked": true,
+      "hostShareBlocked": true,
+      "credentialsBlocked": true
+    }
+  },
+  "realMode": {
+    "backend": "windows-sandbox",
+    "allowedHosts": [],
+    "windowsSandbox": {
+      "templateSha256": "8b23be1476faca9adaad303ec340d7e746df748b6ba3e86a8b72997a9f47d85c",
+      "runnerSha256": "99aa88cb02eb12c2117c906e363c2bdcf84c25d259ff0e76ccd10aeb812c9a0c"
+    },
+    "baseImagePath": "",
+    "baseImageSha256": "",
+    "memoryStartupBytes": 2147483648,
+    "dataDiskBytes": 268435456,
+    "vmNamePrefix": "r3-synthetic-"
+  }
+}

@@ -666,6 +666,32 @@ export function scanSourceTreeForSecrets(path: string, tree: string, maxBytes = 
   return scanEntries(path, treeEntries(path, tree).filter(({ mode }) => mode === '100644' || mode === '100755').map(({ object, file }) => ({ path: file, after: object })), maxBytes);
 }
 
+export interface CommittedBlob { mode: '100644' | '100755'; path: string; object: string; bytes: Buffer }
+
+/**
+ * The raw committed bytes of every file in one exact tree, read from the object store with
+ * `cat-file` (no checkout, clean/smudge filters, attributes or line-ending conversion).
+ * Symlinks, gitlinks and anything other than regular files are refused, as is a tree past
+ * `maxBytes` or `maxFiles`.
+ */
+export function readCommittedTreeBlobs(path: string, tree: string, maxBytes = MAX_SCAN_BYTES, maxFiles = 20_000): CommittedBlob[] {
+  if (!OBJECT_ID.test(tree)) throw new Error('Source tree must be a full lowercase Git object ID.');
+  const entries = treeEntries(path, tree);
+  if (entries.length > maxFiles) throw new Error(`Source tree has more than ${maxFiles} entries.`);
+  const special = entries.filter(({ mode }) => mode !== '100644' && mode !== '100755');
+  if (special.length) throw new Error('Source tree contains entries that are not regular files.');
+  const infos = objectInfo(path, entries.map(({ object }) => object));
+  const objects = new Map<string, ObjectInfo>();
+  let total = 0;
+  infos.forEach((info, index) => {
+    if (!info || info.type !== 'blob' || info.id !== entries[index]!.object) throw new Error('A source-tree blob is missing from the object store.');
+    if (!objects.has(info.id)) { total += info.size; objects.set(info.id, info); }
+  });
+  if (total > maxBytes) throw new Error(`Source tree exceeds ${maxBytes} bytes.`);
+  const contents = readObjects(path, [...objects.values()]);
+  return entries.map(({ mode, object, file }) => ({ mode: mode as CommittedBlob['mode'], path: file, object, bytes: contents.get(object)! }));
+}
+
 /** Every symlink or gitlink in a source tree. */
 export function sourceTreeSpecialEntries(path: string, tree: string): string[] {
   return treeEntries(path, tree).filter(({ mode }) => mode === '120000' || mode === '160000').map(({ file }) => file).sort();
