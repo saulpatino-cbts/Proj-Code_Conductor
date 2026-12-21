@@ -170,7 +170,7 @@ function Test-SandboxProcessCount([bool]$HasProcess) {
 # call, which this non-interactive test process can never approve.
 function Invoke-GrantScenario([scriptblock]$Body, [switch]$RealBroker) {
   $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $Source 'Invoke-R3SyntheticTest.ps1'), [ref]$null, [ref]$null)
-  foreach ($name in 'Get-Prop', 'Get-Sha256Bytes', 'Get-Now', 'Limit-Text', 'New-GrantBinding', 'Get-BindingSha256', 'Get-ApprovalBroker', 'Invoke-OwnerApprovalBroker', 'Assert-OwnerApprovalPreflight', 'Test-OwnerApprovalResponse', 'Use-OwnerApproval') {
+  foreach ($name in 'Get-Prop', 'Get-Sha256Bytes', 'Get-Now', 'Limit-Text', 'New-GrantBinding', 'Get-BindingSha256', 'Get-ApprovalBroker', 'Invoke-OwnerApprovalBroker', 'Initialize-OwnerApprovalLedger', 'Assert-OwnerApprovalPreflight', 'Test-OwnerApprovalResponse', 'Use-OwnerApproval') {
     $definition = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $false)
     Assert ($null -ne $definition) "found $name in the harness"
     . ([scriptblock]::Create($definition.Extent.Text))
@@ -317,8 +317,53 @@ try {
     }
   }
 
+  Test-Case 'owner approval: a fresh ledger reaches the broker, but a used id cannot' {
+    Invoke-GrantScenario {
+      $ledger = Join-Path $ledger 'state/approvals'
+      Assert (-not (Test-Path -LiteralPath $ledger)) 'fixture starts with a missing ledger'
+      Initialize-OwnerApprovalLedger $ledger
+      $id = [guid]::NewGuid().ToString()
+      $binding = New-GrantBinding ('1' * 64) 120 65536 ('2' * 64)
+      $fixture.answer = { @{ exitCode = 3; stdout = '' } }
+      Invoke-Launch $id $binding
+      $path = Join-Path $ledger "$id.owner-approval.json"
+      Assert ($fixture.brokerCalls -eq 1 -and $fixture.launches -eq 0 -and
+        (Test-Path -LiteralPath $path -PathType Leaf)) 'new ledger reserves the id and reaches only the mocked broker'
+      Invoke-Launch $id $binding
+      Assert ($fixture.brokerCalls -eq 1 -and $fixture.refusal -like '*already been used*') 'existing reservation refuses before broker'
+    }
+  }
+
+  Test-Case 'owner approval: reservation I/O errors are not mistaken for a competing claim' {
+    Invoke-GrantScenario {
+      $ledger = Join-Path $ledger 'missing'
+      $binding = New-GrantBinding ('1' * 64) 120 65536 ('2' * 64)
+      Invoke-Launch ([guid]::NewGuid().ToString()) $binding
+      Assert ($fixture.brokerCalls -eq 0 -and $fixture.refusal -ceq
+        'refused/approval Could not reserve the approval id: DirectoryNotFoundException.') 'reservation failure reports only its type'
+    }
+  }
+
+  Test-Case 'owner approval: Windows CreateNew refuses a reservation won after preflight' {
+    if ($PSVersionTable.PSEdition -eq 'Desktop' -or $IsWindows) {
+      Invoke-GrantScenario {
+        $id = [guid]::NewGuid().ToString()
+        $path = Join-Path $ledger "$id.owner-approval.json"
+        function Get-ApprovalBroker {
+          [IO.File]::WriteAllText($path, 'competing reservation')
+          @{ node = 'node'; cli = 'stub' }
+        }
+        $binding = New-GrantBinding ('1' * 64) 120 65536 ('2' * 64)
+        Invoke-Launch $id $binding
+        Assert ($fixture.brokerCalls -eq 0 -and $fixture.refusal -like '*claimed by another run*' -and
+          [IO.File]::ReadAllText($path) -ceq 'competing reservation') 'CreateNew refuses without replacing the winning reservation'
+      }
+    }
+  }
+
   Test-Case 'real mode asks the owner immediately before launch and never uses the dry-run ledger' {
     $text = [IO.File]::ReadAllText((Join-Path $Source 'Invoke-R3SyntheticTest.ps1'))
+    Assert ($text -match '(?s)if \(-not \$DryRun\) \{\s+\$evidence\.approval\.kind = ''owner-interactive''[^\r\n]*\r?\n[^\r\n]*\r?\n\s+Initialize-OwnerApprovalLedger \$ledger\s+Assert-OwnerApprovalPreflight') 'real-mode preflight prepares the ledger first'
     $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $Source 'Invoke-R3SyntheticTest.ps1'), [ref]$null, [ref]$null)
     foreach ($pair in @(@{ fn = 'Invoke-SandboxGuest'; launch = 'Start-Process' }, @{ fn = 'Invoke-RealGuest'; launch = 'Start-VM' })) {
       $body = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $pair.fn }, $false).Body.Extent.Text
