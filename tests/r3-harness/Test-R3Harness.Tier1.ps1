@@ -164,6 +164,36 @@ function Test-SandboxProcessCount([bool]$HasProcess) {
   Assert ($evidence.cleanup.guestDisposed -and $evidence.cleanup.descendantsStopped -and -not $guest.sandbox) 'cleanup confirms the process list is empty'
 }
 
+function Test-StagingCleanup([int]$LockedAttempts) {
+  $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $Source 'Invoke-R3SyntheticTest.ps1'), [ref]$null, [ref]$null)
+  foreach ($name in 'Limit-Text', 'Remove-Staging') {
+    $definition = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $false)
+    . ([scriptblock]::Create($definition.Extent.Text))
+  }
+  $fixture = @{ exists = $true; attempts = 0; delays = @() }
+  $evidence = @{ cleanup = @{ stagingRemoved = $false }; outcome = @{ message = ('x' * 1024) } }
+  $originalMessage = $evidence.outcome.message
+  function Test-Path { [CmdletBinding()]param([string]$LiteralPath) $fixture.exists }
+  function Remove-Item {
+    [CmdletBinding()]param([string]$LiteralPath, [switch]$Recurse, [switch]$Force)
+    $fixture.attempts++
+    if ($fixture.attempts -le $LockedAttempts) { Write-Error -Exception ([IO.IOException]::new("In use: $LiteralPath")); return }
+    $fixture.exists = $false
+  }
+  function Start-Sleep { param([int]$Milliseconds) $fixture.delays += $Milliseconds }
+
+  Remove-Staging 'private-staging-path'
+  if ($LockedAttempts -lt 10) {
+    Assert ($evidence.cleanup.stagingRemoved -and -not $fixture.exists -and $fixture.attempts -eq ($LockedAttempts + 1)) 'transient lock is retried and removal is confirmed'
+    Assert ($fixture.delays.Count -eq $LockedAttempts -and $evidence.outcome.message -ceq $originalMessage) 'success stops retries and preserves the outcome'
+  } else {
+    Assert (-not $evidence.cleanup.stagingRemoved -and $fixture.exists -and $fixture.attempts -eq 10) 'persistent lock leaves staging and stops at ten attempts'
+    Assert ($fixture.delays.Count -eq 9 -and ($fixture.delays | Measure-Object -Sum).Sum -le 15000) 'backoff is bounded and does not sleep after the last attempt'
+    Assert ($evidence.outcome.message.Length -le 1024 -and $evidence.outcome.message -like '*cleanup failed after 10 attempts: IOException.' -and
+      $evidence.outcome.message -notlike '*private-staging-path*') 'evidence preserves the exception type without the path'
+  }
+}
+
 # Loads only the owner-approval functions from the harness and runs $Body in that scope. A stub
 # counts launches; no guest, sandbox or VM is ever started. $fixture.answer stands in for the
 # owner at the broker's interactive terminal (tests only); -RealBroker keeps the shipped broker
@@ -384,6 +414,14 @@ try {
 
   Test-Case 'sandbox process guard refuses one mocked process and cleanup waits under StrictMode' {
     Test-SandboxProcessCount $true
+  }
+
+  Test-Case 'staging cleanup recovers when a mapped-folder lock clears' {
+    Test-StagingCleanup 3
+  }
+
+  Test-Case 'staging cleanup stops retrying a persistent lock and records only its type' {
+    Test-StagingCleanup 10
   }
 
   Test-Case 'shipped config lists no real-mode host and only the synthetic workload' {

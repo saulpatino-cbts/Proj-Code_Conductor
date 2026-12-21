@@ -56,6 +56,31 @@ function Get-Sha256Bytes([byte[]]$Bytes) {
 function Get-Now { (Get-Date).ToUniversalTime().ToString('o') }
 function Limit-Text([string]$Text, [int]$Max) { if ($Text.Length -gt $Max) { $Text.Substring(0, $Max) } else { $Text } }
 
+function Remove-Staging([string]$Path) {
+  $delay = 250
+  for ($attempt = 1; $attempt -le 10; $attempt++) {
+    try {
+      if (Test-Path -LiteralPath $Path -ErrorAction Stop) {
+        Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop
+      }
+      if (-not (Test-Path -LiteralPath $Path -ErrorAction Stop)) {
+        $evidence.cleanup.stagingRemoved = $true
+        return
+      }
+      throw [IO.IOException]::new('Staging still exists after removal.')
+    } catch {
+      $errorType = $_.Exception.GetBaseException().GetType().Name
+    }
+    if ($attempt -lt 10) {
+      Start-Sleep -Milliseconds $delay
+      $delay = [Math]::Min(2000, $delay * 2)
+    }
+  }
+  $evidence.cleanup.stagingRemoved = $false
+  $diagnostic = " Staging cleanup failed after 10 attempts: $errorType."
+  $evidence.outcome.message = (Limit-Text $evidence.outcome.message (1024 - $diagnostic.Length)) + $diagnostic
+}
+
 $script:StopInfo = $null
 function Stop-Run([string]$Status, [string]$Reason, [string]$Message) {
   $script:StopInfo = @{ status = $Status; reason = $Reason; message = $Message }
@@ -714,10 +739,7 @@ try {
   }
 } finally {
   try { Stop-Guest } catch { $evidence.cleanup.guestDisposed = $false }
-  if ($staging -and (Test-Path -LiteralPath $staging)) {
-    try { Remove-Item -LiteralPath $staging -Recurse -Force } catch { }
-    $evidence.cleanup.stagingRemoved = -not (Test-Path -LiteralPath $staging)
-  }
+  if ($staging) { Remove-Staging $staging }
   $evidence.endedAt = Get-Now
   $null = New-Item -ItemType Directory -Force -Path $evidenceDir
   $evidencePath = Join-Path $evidenceDir "$runId.json"
