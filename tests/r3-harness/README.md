@@ -16,7 +16,7 @@ happened on any host, so nothing here is evidence of guest isolation yet.
 | `r3-sandbox.wsb.template` | Pinned Windows Sandbox configuration. Networking, clipboard, printer, audio, video and vGPU off. Two per-run folders only. |
 | `Test-R3GuestIsolation.ps1` | Checks network, shared mounts, credentials and host-control interfaces from the rendered `.wsb` file (or Hyper-V settings). Read-only. |
 | `r3-evidence.schema.json` | JSON Schema (draft-07) for each evidence record. Every record is labelled `SYNTHETIC` with `r3ExecutionEnabled: false`. |
-| `r3-harness.config.json` | Backend, allowed hosts, pins, workload bounds and paths. Ships with **no** allowed host. |
+| `r3-harness.config.json` | Backend, pins, workload bounds and paths. The tracked `realMode.allowedHosts` stays empty and does not authorize any host. |
 | `Test-R3Harness.Tier1.ps1` | Tier 1 tests (`-DryRun` and refusals). No Pester needed; runs on Windows PowerShell 5.1 and PowerShell 7. |
 | `.gitignore` | Keeps `state/` (snapshots, approvals, staging, evidence) out of Git. |
 
@@ -31,8 +31,9 @@ The harness takes exactly four inputs:
   -TimeoutSeconds <1-600> -MaxOutputBytes <1-1048576> [-DryRun]
 ```
 
-`-DryRun` selects the mock mode. Everything else comes from
-`r3-harness.config.json` beside the script. If the config is missing, invalid,
+`-DryRun` selects the mock mode. Runner settings come from
+`r3-harness.config.json` beside the script; real mode also requires an
+owner-local host allowlist. If the config is missing, invalid,
 not labelled `SYNTHETIC`, or names a path that escapes this directory, the
 harness refuses.
 
@@ -40,7 +41,7 @@ harness refuses.
 
 1. Validates the four inputs.
 2. Loads the config. It must name exactly one backend (`windows-sandbox` or `hyper-v`). For Windows Sandbox, the template and guest runner must match their SHA-256 pins.
-3. In real mode, refuses unless `[Environment]::MachineName` is in `realMode.allowedHosts`. This happens before any approval or backend step.
+3. In real mode, reads the [owner-local allowlist](#owner-local-host-allowlist) and refuses unless it contains exactly one name matching `[Environment]::MachineName` case-sensitively. Missing or invalid files refuse with `host-not-allowed` before any approval, broker or guest launch. Dry runs do not read it.
 4. Checks the approval without spending it. A dry run reads the plain test ledger record `state/approvals/<id>.json`, which must bind this approval id, the snapshot digest and the `SYNTHETIC` label, and must not be expired. Real mode checks only that the approval id is unused and the owner approval broker is present; it asks the owner later (see [Real-mode approval](#real-mode-approval-owner-at-an-interactive-terminal)).
 5. Hashes `state/snapshots/<digest>.zip`. A mismatch stops the run before import and leaves the approval unspent.
 6. Reads `canary.json` from the archive as data and checks it is a `synthetic-canary` with bounded `emitBytes`, `sleepMilliseconds` and `exitCode`. Anything else is refused. Snapshot content is never executed.
@@ -187,6 +188,7 @@ Limits, all **unverified** until a real run:
 |---|---|
 | Copilot per-repository sandbox policy summary (screenshot) | Taken by the owner; not produced by the harness |
 | Pinned sandbox configuration and hash | `sandbox.templateSha256`, `sandbox.renderedSha256`, `sandbox.runnerSha256` |
+| Owner-local host gate | `localAllowlistSha256` hashes the exact allowlist bytes that passed the gate; evidence schema v2 omits the hostname. |
 | Snapshot hash, approval id, in-guest hash check | `inputs`, `snapshot`, `guest.hashVerified`, `guest.observedSha256` |
 | Harness evidence (timeout, output cap, cleanup), labelled SYNTHETIC | The evidence record |
 | In-guest negative probes | `guest.probes` (`evidence: observed` only on a real run) |
@@ -205,13 +207,28 @@ Get-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM
 Test-Path "$env:WINDIR\System32\WindowsSandbox.exe"
 ```
 
-Then add the test host's `[Environment]::MachineName` to
-`realMode.allowedHosts`. That edit is a reviewed decision, not part of this
-change.
+### Owner-local host allowlist
+
+On the one approved test host, the owner creates `r3-allowed-hosts.json` by
+hand under `$env:CODE_CONDUCTOR_HOME` (default: `$env:USERPROFILE\.code-conductor`
+on Windows). Keep it outside the repository, in a private directory owned by
+the operator. Save this as a UTF-8 JSON regular file, at most 16 KB, with no
+reparse point in its path:
+
+```json
+{ "allowedHosts": ["<YOUR-HOSTNAME>"] }
+```
+
+Replace the placeholder with the exact output of `[Environment]::MachineName`;
+case matters. Keep the name and the file out of Git, PRs and public evidence.
+The file admits the host, not the run: the owner must still approve the one
+canary personally at an interactive terminal with no agent driving it. Remove
+the local file after the canary (roadmap step 2.7). Do not retry a void run
+under the single-canary authorization.
 
 ## Real mode with Hyper-V (alternative backend): unverified design
 
-Real mode with `realMode.backend: hyper-v` needs a host named in `realMode.allowedHosts`, Windows Hyper-V, and a
+Real mode with `realMode.backend: hyper-v` needs a host named in the owner-local allowlist, Windows Hyper-V, and a
 pinned guest base image (`baseImagePath` and `baseImageSha256`) that holds no
 credentials. It is intended to:
 

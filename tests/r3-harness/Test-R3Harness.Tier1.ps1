@@ -74,9 +74,10 @@ function Assert-Evidence([string]$Path) {
 }
 
 function New-Harness([scriptblock]$EditConfig, [switch]$NoConfig) {
-  $root = Join-Path ([IO.Path]::GetTempPath()) ('r3h-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
-  $null = New-Item -ItemType Directory -Path $root
-  $script:Temps.Add($root)
+  $repo = Join-Path ([IO.Path]::GetTempPath()) ('r3h-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
+  $root = Join-Path $repo 'tests/r3-harness'
+  $null = New-Item -ItemType Directory -Path $root -Force
+  $script:Temps.Add($repo)
   Copy-Item (Join-Path $Source 'Invoke-R3SyntheticTest.ps1'), (Join-Path $Source 'Test-R3GuestIsolation.ps1'), (Join-Path $Source 'R3GuestRunner.ps1'), (Join-Path $Source 'r3-sandbox.wsb.template') $root
   if (-not $NoConfig) {
     $config = [IO.File]::ReadAllText((Join-Path $Source 'r3-harness.config.json')) | ConvertFrom-Json
@@ -456,15 +457,63 @@ try {
     Assert ((Invoke-Harness $root ('d' * 64) ([guid]::NewGuid().ToString()) -Real).outcome.stopReason -eq 'config') 'real refused'
   }
 
-  Test-Case 'real mode refuses on a host the config does not name, before any approval or Hyper-V step' {
-    $root = New-Harness { param($c) $c.realMode.allowedHosts = @('r3-approved-test-host-that-is-not-this-one') }
-    $hash = New-Snapshot $root $OkCanary
-    $id = New-Approval $root $hash
-    $record = Invoke-Harness $root $hash $id -Real
-    Assert ($record.outcome.stopReason -eq 'host-not-allowed' -and $record.mode -eq 'real') 'host refused'
-    Assert (-not $record.approval.matched -and (Test-Path (Join-Path $root "state/approvals/$id.json"))) 'approval untouched'
-    $empty = New-Harness
-    Assert ((Invoke-Harness $empty $hash $id -Real).outcome.stopReason -eq 'host-not-allowed') 'empty allow-list refused'
+  Test-Case 'real mode refuses missing or invalid owner-local allowlists before approval' {
+    $root = New-Harness
+    $ownerHome = New-Harness -NoConfig
+    $path = Join-Path $ownerHome 'r3-allowed-hosts.json'
+    $previousHome = $env:CODE_CONDUCTOR_HOME
+    $env:CODE_CONDUCTOR_HOME = $ownerHome
+    try {
+      $hash = New-Snapshot $root $OkCanary
+      $id = New-Approval $root $hash
+      $other = if ([Environment]::MachineName -ceq 'R3-TEST-HOST') { 'R3-OTHER-HOST' } else { 'R3-TEST-HOST' }
+      foreach ($case in @(
+        @{ name = 'missing'; text = $null },
+        @{ name = 'different host'; text = ('{"allowedHosts":["' + $other + '"]}') },
+        @{ name = 'malformed JSON'; text = '{' },
+        @{ name = 'empty list'; text = '{"allowedHosts":[]}' },
+        @{ name = 'scalar'; text = '{"allowedHosts":"R3-TEST-HOST"}' },
+        @{ name = 'two entries'; text = '{"allowedHosts":["R3-TEST-HOST","R3-OTHER-HOST"]}' },
+        @{ name = 'oversized'; text = ('{"allowedHosts":["R3-TEST-HOST"]}' + (' ' * 16KB)) }
+      )) {
+        if ($null -ne $case.text) { [IO.File]::WriteAllText($path, $case.text) }
+        $record = Invoke-Harness $root $hash $id -Real
+        Assert ($record.outcome.stopReason -eq 'host-not-allowed' -and $record.mode -eq 'real') "$($case.name) refused"
+        Assert ($null -eq $record.localAllowlistSha256 -and $null -eq $record.approval.kind -and
+          (Test-Path (Join-Path $root "state/approvals/$id.json"))) "$($case.name): approval untouched"
+      }
+      $mock = Invoke-Harness $root $hash $id
+      Assert ($mock.outcome.status -eq 'completed' -and $null -eq $mock.localAllowlistSha256) 'dry run ignores the oversized local file'
+    } finally { $env:CODE_CONDUCTOR_HOME = $previousHome }
+  }
+
+  Test-Case 'the isolated host gate matches case exactly and hashes the accepted bytes' {
+    $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $Source 'Invoke-R3SyntheticTest.ps1'), [ref]$null, [ref]$null)
+    foreach ($name in 'Get-Sha256Bytes', 'Get-LocalHostAllowlistSha256') {
+      $definition = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $false)
+      . ([scriptblock]::Create($definition.Extent.Text))
+    }
+    $HarnessRoot = $Source
+    $MaxRecordBytes = 16KB
+    $previousHome = $env:CODE_CONDUCTOR_HOME
+    $env:CODE_CONDUCTOR_HOME = New-Harness -NoConfig
+    try {
+      $path = Join-Path $env:CODE_CONDUCTOR_HOME 'r3-allowed-hosts.json'
+      [IO.File]::WriteAllText($path, ('{"allowedHosts":["R3-TEST-HOST"]}' + "`r`n"))
+      $digest = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+      Assert ((Get-LocalHostAllowlistSha256 'R3-TEST-HOST') -ceq $digest) 'matching test host returns the digest of the exact file bytes'
+      foreach ($case in @(
+        @{ name = 'different casing'; hostName = 'r3-test-host'; text = '{"allowedHosts":["R3-TEST-HOST"]}' },
+        @{ name = 'two entries including this host'; hostName = 'R3-TEST-HOST'; text = '{"allowedHosts":["R3-TEST-HOST","R3-OTHER-HOST"]}' },
+        @{ name = 'oversized with this host'; hostName = 'R3-TEST-HOST'; text = ('{"allowedHosts":["R3-TEST-HOST"]}' + (' ' * 16KB)) }
+      )) {
+        [IO.File]::WriteAllText($path, $case.text)
+        $refused = $false
+        try { $null = Get-LocalHostAllowlistSha256 $case.hostName }
+        catch { $refused = $true }
+        Assert $refused "$($case.name) refused"
+      }
+    } finally { $env:CODE_CONDUCTOR_HOME = $previousHome }
   }
 
   Test-Case 'config paths cannot escape the harness directory' {
