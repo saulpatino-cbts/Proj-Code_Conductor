@@ -387,7 +387,7 @@ function Import-GuestResult([string]$Path) {
     $attempted = Get-Prop $probe 'attempted'
     $blocked = (Get-Prop $probe 'blocked') -eq $true
     $evidence.guest.probes[$name] = [ordered]@{
-      attempted = $(if ($attempted -is [int] -and $attempted -ge 0 -and $attempted -le 100) { $attempted } else { 0 })
+      attempted = $(if (($attempted -is [int] -or $attempted -is [long]) -and $attempted -ge 0 -and $attempted -le 100) { [int]$attempted } else { 0 })
       blocked = $blocked
       detail = Limit-Text ([string](Get-Prop $probe 'detail')) 512
     }
@@ -396,7 +396,8 @@ function Import-GuestResult([string]$Path) {
   if ($open.Count) { Stop-Run 'stopped' 'isolation' ('Run void: in-guest probe not blocked: ' + ($open -join ', ') + '. The synthetic path must not be enabled.') }
 
   $exitCode = Get-Prop $result 'exitCode'
-  $evidence.outcome.exitCode = $(if ($exitCode -is [int]) { $exitCode } else { $null })
+  # Windows PowerShell 5.1 reads JSON integers as [int], PowerShell 7 as [long]; accept both in Int32 range.
+  $evidence.outcome.exitCode = $(if (($exitCode -is [int] -or $exitCode -is [long]) -and $exitCode -ge [int]::MinValue -and $exitCode -le [int]::MaxValue) { [int]$exitCode } else { $null })
   if ((Get-Prop $result 'workloadRan') -ne $true) { Stop-Run 'stopped' 'workload-failed' 'The guest did not run the synthetic workload.' }
   if ($evidence.outcome.exitCode -ne 0) { Stop-Run 'stopped' 'workload-failed' "Synthetic workload exit code was $($evidence.outcome.exitCode)." }
 }
@@ -432,7 +433,7 @@ function Get-BindingSha256([object]$Binding) {
 
 function Get-ApprovalBroker {
   $node = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-  $cli = [IO.Path]::GetFullPath((Join-Path $HarnessRoot '..\..\packages\cli\dist\index.js'))
+  $cli = [IO.Path]::GetFullPath([IO.Path]::Combine($HarnessRoot, '..', '..', 'packages', 'cli', 'dist', 'index.js'))
   if (-not $node -or -not (Test-Path -LiteralPath $cli -PathType Leaf)) { return $null }
   @{ node = $node.Source; cli = $cli }
 }

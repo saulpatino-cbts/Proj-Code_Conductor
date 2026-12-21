@@ -38,7 +38,8 @@ function Test-SchemaNode([object]$Value, [object]$Node, [string]$Path) {
   $isObject = $Value -is [Management.Automation.PSCustomObject]
   if ($Node.PSObject.Properties['type']) {
     $types = @($Node.type)
-    $actual = if ($null -eq $Value) { 'null' } elseif ($Value -is [bool]) { 'boolean' } elseif ($Value -is [int] -or $Value -is [long]) { 'integer' } elseif ($Value -is [string]) { 'string' } elseif ($Value -is [array]) { 'array' } elseif ($isObject) { 'object' } else { 'other' }
+    # PowerShell 7 turns ISO-8601 strings into [DateTime] while parsing JSON; they are JSON strings.
+    $actual = if ($null -eq $Value) { 'null' } elseif ($Value -is [bool]) { 'boolean' } elseif ($Value -is [int] -or $Value -is [long]) { 'integer' } elseif ($Value -is [string] -or $Value -is [DateTime]) { 'string' } elseif ($Value -is [array]) { 'array' } elseif ($isObject) { 'object' } else { 'other' }
     if ($types -notcontains $actual -and -not ($actual -eq 'integer' -and $types -contains 'number')) { $errors += "$Path has type $actual, expected $($types -join '|')" }
   }
   if ($Value -is [string]) {
@@ -195,8 +196,13 @@ function Invoke-GrantScenario([scriptblock]$Body, [switch]$RealBroker) {
       param($Id, $Binding)
       $fixture.brokerCalls++
       $broker = Get-ApprovalBroker
-      $out = '' | & $broker.node $broker.cli 'r3-approve' '--request-id' $Id '--snapshot' $Binding.snapshotSha256 '--operation' $Binding.operation '--timeout' ([string]$Binding.timeoutSeconds) '--max-output' ([string]$Binding.maxOutputBytes) '--runner-profile' $Binding.runnerProfileSha256 2>$null
-      @{ exitCode = $LASTEXITCODE; stdout = (@($out) -join "`n") }
+      $previousHome = $env:CODE_CONDUCTOR_HOME
+      $env:CODE_CONDUCTOR_HOME = Join-Path $ledger 'conductor-home'
+      try {
+        $out = '' | & $broker.node $broker.cli 'r3-approve' '--request-id' $Id '--snapshot' $Binding.snapshotSha256 '--operation' $Binding.operation '--timeout' ([string]$Binding.timeoutSeconds) '--max-output' ([string]$Binding.maxOutputBytes) '--runner-profile' $Binding.runnerProfileSha256 2>$null
+        $code = $LASTEXITCODE
+      } finally { $env:CODE_CONDUCTOR_HOME = $previousHome }
+      @{ exitCode = $code; stdout = (@($out) -join "`n") }
     }
   }
   function Invoke-Launch([string]$Id, [object]$Binding) {

@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, rmSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { conductorTempDirectory } from '@code-conductor/core/home';
 import { ProtectedApprovalGate, type Approver, type ProtectedLedgerIntegrity, type ProtectedRunApprovalContext, type ProtectedRunnerProfile } from '@code-conductor/policy';
 
 /**
@@ -166,7 +166,7 @@ export async function brokerR3OwnerApproval(input: R3OwnerApprovalInput, options
   const binding = bindingOf(input);
   const bindingSha256 = r3BindingSha256(binding);
   const context = r3ApprovalContext(input, profile, harnessRoot);
-  const ledgerRoot = options.ledgerRoot ?? mkdtempSync(join(tmpdir(), 'r3-owner-approval-'));
+  const ledgerRoot = options.ledgerRoot ?? conductorTempDirectory('cc-r3-approval-');
   try {
     const gate = new ProtectedApprovalGate({
       ledgerRoot,

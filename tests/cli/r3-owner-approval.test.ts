@@ -51,13 +51,13 @@ describe('R3 owner approval broker', () => {
   it('refuses a non-interactive process (no owner can be asked)', async () => {
     const io = new PassThrough() as PassThrough & { isTTY?: boolean };
     io.isTTY = false;
-    const result = await brokerR3OwnerApproval(input, { harnessRoot, approver: new TerminalApprover(io, io) });
+    const result = await brokerR3OwnerApproval(input, { harnessRoot, approver: new TerminalApprover(io, io), ledgerRoot: ledger() });
     expect(result).toMatchObject({ approved: false, consumed: false });
     expect(result.blocker).toMatch(/no interactive approver/);
   });
 
   it('refuses when the owner denies', async () => {
-    const result = await brokerR3OwnerApproval(input, { harnessRoot, approver: new SimulatedOwner({ approved: false, approver: 'interactive-terminal' }) });
+    const result = await brokerR3OwnerApproval(input, { harnessRoot, approver: new SimulatedOwner({ approved: false, approver: 'interactive-terminal' }), ledgerRoot: ledger() });
     expect(result).toMatchObject({ approved: false, consumed: false });
     expect(result.blocker).toMatch(/denied/);
   });
@@ -80,7 +80,7 @@ describe('R3 owner approval broker', () => {
   it('refuses an approval given after it expired', async () => {
     let clock = Date.parse('2026-12-20T00:00:00Z');
     const owner = new SimulatedOwner({ approved: true, approver: 'interactive-terminal' }, () => { clock += 6 * 60 * 1000; });
-    const result = await brokerR3OwnerApproval(input, { harnessRoot, approver: owner, now: () => clock, ttlMs: 5 * 60 * 1000 });
+    const result = await brokerR3OwnerApproval(input, { harnessRoot, approver: owner, now: () => clock, ttlMs: 5 * 60 * 1000, ledgerRoot: ledger() });
     expect(result).toMatchObject({ approved: false, consumed: false });
     expect(result.blocker).toMatch(/expired/);
   });
