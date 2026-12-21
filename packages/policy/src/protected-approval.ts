@@ -27,6 +27,17 @@ export interface ProtectedRunApprovalContext {
   sourceTree: string;
   reviewedAssignmentSha256: string;
   runnerProfile: ProtectedRunnerProfile;
+  /**
+   * SHA-256 of the full launch binding: staged committed bytes, fixed operation and
+   * arguments, policy, image, toolchain and runner profile. Required by the protected
+   * launcher; when present it is part of both the request and context digests.
+   */
+  launchBindingSha256?: string;
+  /**
+   * Exact launch parameters shown to the approver (for example limits). Each is bound into
+   * the request as `launch.<name>` and into the context digest.
+   */
+  launchParameters?: Readonly<Record<string, string>>;
 }
 
 export interface ProtectedApprovalIssue {
@@ -72,6 +83,15 @@ function validContext(context: ProtectedRunApprovalContext): void {
   if (!SHA256.test(context.reviewedAssignmentSha256) || !SHA256.test(context.runnerProfile?.sha256) || !SHA256.test(context.runnerProfile?.identitySha256)) {
     throw new Error('Reviewed assignment and protected runner profile must use full lowercase SHA-256 identities.');
   }
+  if (context.launchBindingSha256 !== undefined && !SHA256.test(context.launchBindingSha256)) throw new Error('Launch binding must use a full lowercase SHA-256 identity.');
+  if (context.launchParameters !== undefined) {
+    const entries = Object.entries(context.launchParameters);
+    if (!entries.length || entries.length > 16) throw new Error('Launch parameters must name 1 to 16 values.');
+    for (const [name, value] of entries) {
+      if (!/^[A-Za-z][A-Za-z0-9]{0,63}$/.test(name)) throw new Error('Launch parameter name is invalid.');
+      text(value, `launch parameter ${name}`);
+    }
+  }
 }
 
 function canonical(value: unknown): string {
@@ -100,8 +120,10 @@ function requestFor(context: ProtectedRunApprovalContext): ApprovalRequest {
       runnerProfile: context.runnerProfile.id,
       runnerProfileSha256: context.runnerProfile.sha256,
       runnerIdentitySha256: context.runnerProfile.identitySha256,
+      ...(context.launchBindingSha256 ? { launchBinding: context.launchBindingSha256 } : {}),
+      ...Object.fromEntries(Object.entries(context.launchParameters ?? {}).map(([name, value]) => [`launch.${name}`, value])),
     },
-    summary: `Allow protected action ${context.action} for reviewed source ${context.source} with runner ${context.runnerProfile.id}.`,
+    summary: `Allow protected action ${context.action} for reviewed source ${context.source} with runner ${context.runnerProfile.id}${context.launchBindingSha256 ? ` and launch binding ${context.launchBindingSha256}` : ''}.`,
   };
 }
 

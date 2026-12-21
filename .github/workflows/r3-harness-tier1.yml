@@ -1,0 +1,41 @@
+# Tier 1 for the R3 synthetic harness: -DryRun and refusal tests only.
+# Hosted runners, read-only token, no secrets, no pull_request triggers, no Hyper-V or Windows Sandbox.
+# This workflow requests no network access and the tests use none, but hosted
+# runners keep their default outbound network; egress is not blocked here.
+# It does not enable R3 execution.
+name: R3 harness Tier 1
+
+on:
+  push:
+    paths:
+      - tests/r3-harness/**
+      - .github/workflows/r3-harness-tier1.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: r3-harness-tier1-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dry-run:
+    name: Dry-run (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tier 1 on PowerShell 7
+        shell: pwsh
+        run: pwsh -NoProfile -NonInteractive -File tests/r3-harness/Test-R3Harness.Tier1.ps1
+      - name: Tier 1 on Windows PowerShell 5.1
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File tests/r3-harness/Test-R3Harness.Tier1.ps1

@@ -1,0 +1,545 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+  Tier 1 tests for the R3 synthetic harness. -DryRun and real-mode refusal paths only: no
+  Windows Sandbox, no Hyper-V, no network, no secrets. Each case runs a copy of the harness in a temporary
+  directory with its own config and state. Exit code 0 means every case passed.
+
+  Dependency-free (no Pester) so the same file runs on Windows PowerShell 5.1 and PowerShell 7.
+#>
+[CmdletBinding()]
+param()
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$Source = $PSScriptRoot
+$Schema = [IO.File]::ReadAllText((Join-Path $Source 'r3-evidence.schema.json')) | ConvertFrom-Json
+$script:Failures = New-Object System.Collections.Generic.List[string]
+$script:Passed = 0
+$script:Temps = New-Object System.Collections.Generic.List[string]
+
+function Assert([bool]$Condition, [string]$Message) { if (-not $Condition) { throw "Assertion failed: $Message" } }
+
+# Minimal draft-07 subset validator: type, required, properties, additionalProperties:false,
+# const, enum, pattern, minimum, maxLength and local $ref. Enough for r3-evidence.schema.json.
+function Test-SchemaNode([object]$Value, [object]$Node, [string]$Path) {
+  $errors = @()
+  if ($Node.PSObject.Properties['$ref']) {
+    $name = ([string]$Node.'$ref') -replace '^#/definitions/', ''
+    return Test-SchemaNode $Value $Schema.definitions.$name $Path
+  }
+  if ($Node.PSObject.Properties['const']) {
+    $c = $Node.const
+    $ok = if ($null -eq $c) { $null -eq $Value } elseif ($c -is [bool]) { ($Value -is [bool]) -and ($Value -eq $c) } else { ($null -ne $Value) -and -not ($Value -is [bool]) -and ($Value -ceq $c) }
+    if (-not $ok) { $errors += "$Path must equal $c" }
+  }
+  if ($Node.PSObject.Properties['enum'] -and -not (@($Node.enum | Where-Object { ($null -eq $_ -and $null -eq $Value) -or ($null -ne $_ -and $null -ne $Value -and $_ -ceq $Value) }).Count)) { $errors += "$Path is not an allowed value ($Value)" }
+  $isObject = $Value -is [Management.Automation.PSCustomObject]
+  if ($Node.PSObject.Properties['type']) {
+    $types = @($Node.type)
+    # PowerShell 7 turns ISO-8601 strings into [DateTime] while parsing JSON; they are JSON strings.
+    $actual = if ($null -eq $Value) { 'null' } elseif ($Value -is [bool]) { 'boolean' } elseif ($Value -is [int] -or $Value -is [long]) { 'integer' } elseif ($Value -is [string] -or $Value -is [DateTime]) { 'string' } elseif ($Value -is [array]) { 'array' } elseif ($isObject) { 'object' } else { 'other' }
+    if ($types -notcontains $actual -and -not ($actual -eq 'integer' -and $types -contains 'number')) { $errors += "$Path has type $actual, expected $($types -join '|')" }
+  }
+  if ($Value -is [string]) {
+    if ($Node.PSObject.Properties['pattern'] -and $Value -cnotmatch $Node.pattern) { $errors += "$Path does not match $($Node.pattern)" }
+    if ($Node.PSObject.Properties['maxLength'] -and $Value.Length -gt $Node.maxLength) { $errors += "$Path is too long" }
+  }
+  if (($Value -is [int] -or $Value -is [long]) -and $Node.PSObject.Properties['minimum'] -and $Value -lt $Node.minimum) { $errors += "$Path is below $($Node.minimum)" }
+  if ($isObject) {
+    $required = if ($Node.PSObject.Properties['required']) { @($Node.required) } else { @() }
+    foreach ($key in $required) { if (-not $Value.PSObject.Properties[$key]) { $errors += "$Path.$key is required" } }
+    $declared = if ($Node.PSObject.Properties['properties']) { $Node.properties } else { $null }
+    foreach ($property in $Value.PSObject.Properties) {
+      if ($declared -and $declared.PSObject.Properties[$property.Name]) { $errors += Test-SchemaNode $property.Value $declared.($property.Name) "$Path.$($property.Name)" }
+      elseif ($Node.PSObject.Properties['additionalProperties'] -and $Node.additionalProperties -eq $false) { $errors += "$Path.$($property.Name) is not allowed" }
+    }
+  }
+  return $errors
+}
+
+function Assert-Evidence([string]$Path) {
+  Assert (Test-Path -LiteralPath $Path) "evidence file exists at $Path"
+  $text = [IO.File]::ReadAllText($Path)
+  $record = $text | ConvertFrom-Json
+  $errors = @(Test-SchemaNode $record $Schema '$')
+  Assert ($errors.Count -eq 0) ("evidence matches the schema: " + ($errors -join '; '))
+  $testJson = Get-Command Test-Json -ErrorAction SilentlyContinue
+  if ($testJson -and $testJson.Parameters.ContainsKey('Schema')) { Assert (Test-Json -Json $text -Schema ([IO.File]::ReadAllText((Join-Path $Source 'r3-evidence.schema.json'))) -ErrorAction SilentlyContinue) 'Test-Json accepts the evidence' }
+  Assert ($record.label -ceq 'SYNTHETIC') 'evidence is labelled SYNTHETIC'
+  Assert ($record.r3ExecutionEnabled -eq $false) 'evidence never claims R3 execution is enabled'
+  if ($record.mode -eq 'dry-run') { Assert ($record.isolation.evidence -ne 'observed' -and $record.isolation.evidence -ne 'configured' -and $record.guest.probes.evidence -ne 'observed') 'dry-run never reports observed or configured isolation' }
+  return $record
+}
+
+function New-Harness([scriptblock]$EditConfig, [switch]$NoConfig) {
+  $root = Join-Path ([IO.Path]::GetTempPath()) ('r3h-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
+  $null = New-Item -ItemType Directory -Path $root
+  $script:Temps.Add($root)
+  Copy-Item (Join-Path $Source 'Invoke-R3SyntheticTest.ps1'), (Join-Path $Source 'Test-R3GuestIsolation.ps1'), (Join-Path $Source 'R3GuestRunner.ps1'), (Join-Path $Source 'r3-sandbox.wsb.template') $root
+  if (-not $NoConfig) {
+    $config = [IO.File]::ReadAllText((Join-Path $Source 'r3-harness.config.json')) | ConvertFrom-Json
+    if ($EditConfig) { & $EditConfig $config }
+    [IO.File]::WriteAllText((Join-Path $root 'r3-harness.config.json'), ($config | ConvertTo-Json -Depth 6))
+  }
+  foreach ($dir in 'state/snapshots', 'state/approvals') { $null = New-Item -ItemType Directory -Force -Path (Join-Path $root $dir) }
+  return $root
+}
+
+function New-Snapshot([string]$Root, [hashtable]$Canary, [string]$NameAs) {
+  $content = Join-Path $Root ('content-' + [guid]::NewGuid().ToString('N'))
+  $null = New-Item -ItemType Directory -Path $content
+  [IO.File]::WriteAllText((Join-Path $content 'canary.json'), ($Canary | ConvertTo-Json))
+  [IO.File]::WriteAllText((Join-Path $content 'readme.txt'), "inert synthetic snapshot`n")
+  $zip = Join-Path $Root ('snapshot-' + [guid]::NewGuid().ToString('N') + '.zip')
+  Compress-Archive -Path (Join-Path $content '*') -DestinationPath $zip
+  $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+  $name = if ($NameAs) { $NameAs } else { $hash }
+  Move-Item -LiteralPath $zip -Destination (Join-Path $Root "state/snapshots/$name.zip")
+  return $hash
+}
+
+function New-Approval([string]$Root, [string]$Hash, [int]$ExpiresInSeconds = 600) {
+  $id = [guid]::NewGuid().ToString()
+  $record = [ordered]@{ approvalId = $id; approvedSnapshotSha256 = $Hash; label = 'SYNTHETIC'; expiresAt = (Get-Date).ToUniversalTime().AddSeconds($ExpiresInSeconds).ToString('o') }
+  [IO.File]::WriteAllText((Join-Path $Root "state/approvals/$id.json"), ($record | ConvertTo-Json))
+  return $id
+}
+
+function Invoke-Harness([string]$Root, [string]$Hash, [string]$Id, [int]$Timeout = 30, [int]$MaxOutput = 65536, [switch]$Real) {
+  $arguments = @{ ApprovedSnapshotSha256 = $Hash; ApprovalId = $Id; TimeoutSeconds = $Timeout; MaxOutputBytes = $MaxOutput }
+  if (-not $Real) { $arguments.DryRun = $true }
+  $result = & (Join-Path $Root 'Invoke-R3SyntheticTest.ps1') @arguments
+  $record = Assert-Evidence $result.evidencePath
+  Assert ($record.outcome.status -eq $result.status) 'returned status matches the evidence'
+  Assert ($record.cleanup.stagingRemoved -and $record.cleanup.guestDisposed -and $record.cleanup.descendantsStopped) 'guest and staging were cleaned up'
+  return $record
+}
+
+$OkCanary = @{ kind = 'synthetic-canary'; emitBytes = 64; sleepMilliseconds = 0; exitCode = 0 }
+
+function Test-Case([string]$Name, [scriptblock]$Body) {
+  try { & $Body; $script:Passed += 1; Write-Host "PASS  $Name" }
+  catch { $script:Failures.Add("$Name :: $($_.Exception.Message)"); Write-Host "FAIL  $Name :: $($_.Exception.Message)" }
+}
+
+function Test-SandboxProcessCount([bool]$HasProcess) {
+  $tokens = $null; $parseErrors = $null
+  $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $Source 'Invoke-R3SyntheticTest.ps1'), [ref]$tokens, [ref]$parseErrors)
+  Assert ($parseErrors.Count -eq 0) 'the harness parses'
+  # Load only the process helper, cleanup function and pre-launch guard; never run the harness entry point.
+  foreach ($name in 'Get-SandboxProcesses', 'Stop-Guest') {
+    $definition = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $false)
+    Assert ($null -ne $definition) "found $name in the harness"
+    . ([scriptblock]::Create($definition.Extent.Text))
+  }
+  $launch = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-SandboxGuest' }, $false)
+  Assert ($null -ne $launch) 'found the sandbox launch function'
+  $guard = $launch.Body.Find({
+    param($node)
+    $node -is [Management.Automation.Language.IfStatementAst] -and $null -ne $node.Clauses[0].Item1.Find({
+      param($condition)
+      $condition -is [Management.Automation.Language.CommandAst] -and $condition.GetCommandName() -eq 'Get-SandboxProcesses'
+    }, $false)
+  }, $false)
+  Assert ($null -ne $guard) 'found the existing-sandbox guard'
+
+  $fixture = @{ refusal = $null; polls = 0 }
+  $mockProcess = [pscustomobject]@{ ProcessName = 'WindowsSandboxMock'; Killed = $false }
+  $mockProcess | Add-Member -MemberType ScriptMethod -Name Kill -Value { $this.Killed = $true }
+  function Get-Process { if ($HasProcess -and $fixture.polls -eq 0) { $mockProcess } }
+  function Start-Sleep { param([int]$Milliseconds) $fixture.polls++ }
+  function Stop-Run { param($Status, $Reason, $Message) $fixture.refusal = "$Status/$Reason" }
+
+  & ([scriptblock]::Create($guard.Extent.Text))
+  if ($HasProcess) { Assert ($fixture.refusal -eq 'refused/backend') 'one existing sandbox is refused' }
+  else { Assert ($null -eq $fixture.refusal) 'no sandbox means no refusal' }
+
+  $guest = @{ sandbox = $true; process = $null; vmName = $null; outputStream = $null }
+  $evidence = @{ cleanup = @{ guestDisposed = $false; descendantsStopped = $false } }
+  Stop-Guest
+  Assert ($mockProcess.Killed -eq $HasProcess -and $fixture.polls -eq [int]$HasProcess) 'cleanup kills and waits only for the mocked process'
+  Assert ($evidence.cleanup.guestDisposed -and $evidence.cleanup.descendantsStopped -and -not $guest.sandbox) 'cleanup confirms the process list is empty'
+}
+
+# Loads only the owner-approval functions from the harness and runs $Body in that scope. A stub
+# counts launches; no guest, sandbox or VM is ever started. $fixture.answer stands in for the
+# owner at the broker's interactive terminal (tests only); -RealBroker keeps the shipped broker
+# call, which this non-interactive test process can never approve.
+function Invoke-GrantScenario([scriptblock]$Body, [switch]$RealBroker) {
+  $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $Source 'Invoke-R3SyntheticTest.ps1'), [ref]$null, [ref]$null)
+  foreach ($name in 'Get-Prop', 'Get-Sha256Bytes', 'Get-Now', 'Limit-Text', 'New-GrantBinding', 'Get-BindingSha256', 'Get-ApprovalBroker', 'Invoke-OwnerApprovalBroker', 'Assert-OwnerApprovalPreflight', 'Test-OwnerApprovalResponse', 'Use-OwnerApproval') {
+    $definition = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $false)
+    Assert ($null -ne $definition) "found $name in the harness"
+    . ([scriptblock]::Create($definition.Extent.Text))
+  }
+  foreach ($variable in '$GrantOperation', '$MaxBrokerOutputBytes', '$ApprovalPattern') {
+    $assignment = $ast.Find({ param($node) $node -is [Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -eq $variable }, $false)
+    Assert ($null -ne $assignment) "found $variable"
+    . ([scriptblock]::Create($assignment.Extent.Text))
+  }
+  $HarnessRoot = $Source
+  $evidence = @{ approval = @{ matched = $false; consumed = $false; bindingSha256 = $null; approver = $null; grantId = $null } }
+  $fixture = @{ launches = 0; refusal = $null; brokerCalls = 0; answer = $null; available = $true }
+  $ledger = Join-Path ([IO.Path]::GetTempPath()) ('r3a-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
+  $null = New-Item -ItemType Directory -Path $ledger
+  $script:Temps.Add($ledger)
+  function Stop-Run { param($Status, $Reason, $Message) $fixture.refusal = "$Status/$Reason $Message"; throw 'R3HarnessStop' }
+  if (-not $RealBroker) {
+    function Get-ApprovalBroker { if ($fixture.available) { @{ node = 'node'; cli = 'stub' } } else { $null } }
+    function Invoke-OwnerApprovalBroker { param($Id, $Binding) $fixture.brokerCalls++; & $fixture.answer $Id $Binding }
+  } else {
+    # The shipped broker and arguments, with piped (never a terminal) stdin so the result does not
+    # depend on whether this suite itself was started from an interactive console.
+    function Invoke-OwnerApprovalBroker {
+      param($Id, $Binding)
+      $fixture.brokerCalls++
+      $broker = Get-ApprovalBroker
+      $previousHome = $env:CODE_CONDUCTOR_HOME
+      $env:CODE_CONDUCTOR_HOME = Join-Path $ledger 'conductor-home'
+      try {
+        $out = '' | & $broker.node $broker.cli 'r3-approve' '--request-id' $Id '--snapshot' $Binding.snapshotSha256 '--operation' $Binding.operation '--timeout' ([string]$Binding.timeoutSeconds) '--max-output' ([string]$Binding.maxOutputBytes) '--runner-profile' $Binding.runnerProfileSha256 2>$null
+        $code = $LASTEXITCODE
+      } finally { $env:CODE_CONDUCTOR_HOME = $previousHome }
+      @{ exitCode = $code; stdout = (@($out) -join "`n") }
+    }
+  }
+  function Invoke-Launch([string]$Id, [object]$Binding) {
+    $fixture.refusal = $null
+    try { Use-OwnerApproval $ledger $Id $Binding; $fixture.launches++ }
+    catch { if ($_.Exception.Message -ne 'R3HarnessStop') { throw } }
+  }
+  # What the broker prints after the owner typed the confirmation code (simulated, tests only).
+  function New-OwnerAnswer([string]$Id, [object]$Binding, [hashtable]$Change = @{}, [int]$ExpiresInSeconds = 300) {
+    $response = [ordered]@{
+      kind = 'r3-owner-approval'; version = 1; approved = $true; consumed = $true; requestId = $Id
+      bindingSha256 = (Get-BindingSha256 $Binding); binding = [ordered]@{}; approver = 'interactive-terminal'
+      approvalId = [guid]::NewGuid().ToString(); expiresAt = (Get-Date).ToUniversalTime().AddSeconds($ExpiresInSeconds).ToString('o')
+    }
+    foreach ($key in $Binding.Keys) { $response.binding[$key] = $Binding[$key] }
+    foreach ($key in $Change.Keys) { if ($response.binding.Contains($key)) { $response.binding[$key] = $Change[$key] } else { $response[$key] = $Change[$key] } }
+    @{ exitCode = 0; stdout = ($response | ConvertTo-Json -Depth 4 -Compress) }
+  }
+  . $Body
+}
+
+try {
+  Test-Case 'owner approval: a self-issued file, matching hash or approval id alone launches nothing' {
+    Invoke-GrantScenario {
+      $binding = New-GrantBinding ('1' * 64) 120 65536 ('2' * 64)
+      $id = [guid]::NewGuid().ToString()
+      # Self-issued records in the ledger: an old-style protected grant and a plain record with a matching hash.
+      [IO.File]::WriteAllText((Join-Path $ledger "$id.json"), (@{ kind = 'r3-protected-grant'; version = 1; approvalId = $id; binding = $binding; bindingSha256 = (Get-BindingSha256 $binding); approvedSnapshotSha256 = ('1' * 64); label = 'SYNTHETIC'; expiresAt = (Get-Date).ToUniversalTime().AddMinutes(10).ToString('o') } | ConvertTo-Json -Depth 4))
+      $fixture.answer = { param($Id, $Binding) @{ exitCode = 3; stdout = '{"kind":"r3-owner-approval","version":1,"approved":false,"consumed":false,"blocker":"no interactive approver was available"}' } }
+      Invoke-Launch $id $binding
+      Assert ($fixture.launches -eq 0 -and $fixture.refusal -like '*owner did not approve*no interactive approver*') "file plus non-interactive broker refused ($($fixture.refusal))"
+      $id2 = [guid]::NewGuid().ToString()
+      $fixture.answer = { param($Id, $Binding) $a = New-OwnerAnswer $Id $Binding; $a.exitCode = 3; $a }
+      Invoke-Launch $id2 $binding
+      Assert ($fixture.launches -eq 0 -and $fixture.refusal -like '*gave no approval*') 'an approval-shaped answer without a zero broker exit is not approval'
+      $id3 = [guid]::NewGuid().ToString()
+      $fixture.answer = { param($Id, $Binding) New-OwnerAnswer $Id $Binding @{ approver = 'file' } }
+      Invoke-Launch $id3 $binding
+      Assert ($fixture.launches -eq 0 -and $fixture.refusal -like '*interactive terminal*') 'an approval not given at an interactive terminal is refused'
+      $fixture.available = $false
+      $id4 = [guid]::NewGuid().ToString()
+      Invoke-Launch $id4 $binding
+      Assert ($fixture.launches -eq 0 -and $fixture.refusal -like '*broker*not available*' -and $fixture.brokerCalls -eq 3) 'no broker means no approval'
+    }
+  }
+
+  Test-Case 'owner approval: the shipped broker cannot approve from a non-interactive process' {
+    Invoke-GrantScenario -RealBroker {
+      $config = Get-Content -Raw (Join-Path $Source 'r3-harness.config.json') | ConvertFrom-Json
+      $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $Source 'Invoke-R3SyntheticTest.ps1'), [ref]$null, [ref]$null)
+      . ([scriptblock]::Create($ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-RunnerProfileSha256' }, $false).Extent.Text))
+      $binding = New-GrantBinding ('1' * 64) 120 65536 (Get-RunnerProfileSha256 'windows-sandbox' $config.realMode)
+      $id = [guid]::NewGuid().ToString()
+      $available = [bool](Get-ApprovalBroker)
+      Invoke-Launch $id $binding
+      if ($available) {
+        Assert ($fixture.launches -eq 0 -and $fixture.refusal -like '*owner did not approve*no interactive approver*') "real broker refused without a terminal ($($fixture.refusal))"
+      } else {
+        Assert ($fixture.launches -eq 0 -and $fixture.refusal -like '*broker*not available*') "no built broker refused ($($fixture.refusal))"
+        Write-Host '    (packages/cli/dist not built: the real broker path was not exercised)'
+      }
+    }
+  }
+
+  Test-Case 'owner approval: any binding mismatch (snapshot, operation, limits, profile, digest, request) launches nothing' {
+    Invoke-GrantScenario {
+      $binding = New-GrantBinding ('1' * 64) 120 65536 ('2' * 64)
+      $variants = @(
+        @{ snapshotSha256 = ('3' * 64) }, @{ operation = 'r3-other-operation' }, @{ timeoutSeconds = 121 }, @{ maxOutputBytes = 65537 },
+        @{ runnerProfileSha256 = ('4' * 64) }, @{ bindingSha256 = ('5' * 64) }, @{ requestId = [guid]::NewGuid().ToString() }
+      )
+      foreach ($variant in $variants) {
+        $id = [guid]::NewGuid().ToString()
+        $script:variant = $variant
+        $fixture.answer = { param($Id, $Binding) New-OwnerAnswer $Id $Binding $script:variant }
+        Invoke-Launch $id $binding
+        $field = @($variant.Keys)[0]
+        Assert ($fixture.launches -eq 0 -and $fixture.refusal -like 'refused/approval*') "$field mismatch refused ($($fixture.refusal))"
+        Assert ((Get-Content -Raw (Join-Path $ledger "$id.owner-approval.json") | ConvertFrom-Json).accepted -eq $false) "$field refusal recorded and spends the id"
+      }
+      Assert (-not $evidence.approval.consumed) 'no mismatched approval was used'
+    }
+  }
+
+  Test-Case 'owner approval: an expired approval launches nothing' {
+    Invoke-GrantScenario {
+      $binding = New-GrantBinding ('1' * 64) 120 65536 ('2' * 64)
+      $fixture.answer = { param($Id, $Binding) New-OwnerAnswer $Id $Binding -ExpiresInSeconds -1 }
+      Invoke-Launch ([guid]::NewGuid().ToString()) $binding
+      Assert ($fixture.launches -eq 0 -and $fixture.refusal -like '*expired*') "expired approval refused ($($fixture.refusal))"
+    }
+  }
+
+  Test-Case 'owner approval: approves once, then a reused approval id launches nothing and asks no one' {
+    Invoke-GrantScenario {
+      $binding = New-GrantBinding ('1' * 64) 120 65536 ('2' * 64)
+      $id = [guid]::NewGuid().ToString()
+      $fixture.answer = { param($Id, $Binding) New-OwnerAnswer $Id $Binding }
+      Invoke-Launch $id $binding
+      $record = Get-Content -Raw (Join-Path $ledger "$id.owner-approval.json") | ConvertFrom-Json
+      Assert ($fixture.launches -eq 1 -and $evidence.approval.consumed -and $evidence.approval.approver -eq 'interactive-terminal' -and $evidence.approval.grantId -match '^[a-f0-9-]{36}$' -and $evidence.approval.bindingSha256 -eq (Get-BindingSha256 $binding)) 'owner approval launched once with evidence'
+      Assert ($record.accepted -eq $true -and $record.response.approved -eq $true) 'decision recorded'
+      Invoke-Launch $id $binding
+      Assert ($fixture.launches -eq 1 -and $fixture.refusal -like '*already been used*' -and $fixture.brokerCalls -eq 1) "reused id refused without asking ($($fixture.refusal))"
+      $denied = [guid]::NewGuid().ToString()
+      $fixture.answer = { param($Id, $Binding) @{ exitCode = 3; stdout = '{"kind":"r3-owner-approval","version":1,"approved":false,"consumed":false,"blocker":"denied"}' } }
+      Invoke-Launch $denied $binding
+      $fixture.answer = { param($Id, $Binding) New-OwnerAnswer $Id $Binding }
+      Invoke-Launch $denied $binding
+      Assert ($fixture.launches -eq 1 -and $fixture.refusal -like '*already been used*' -and $fixture.brokerCalls -eq 2) 'a refused id cannot be retried; a retry needs a fresh approval'
+    }
+  }
+
+  Test-Case 'real mode asks the owner immediately before launch and never uses the dry-run ledger' {
+    $text = [IO.File]::ReadAllText((Join-Path $Source 'Invoke-R3SyntheticTest.ps1'))
+    $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $Source 'Invoke-R3SyntheticTest.ps1'), [ref]$null, [ref]$null)
+    foreach ($pair in @(@{ fn = 'Invoke-SandboxGuest'; launch = 'Start-Process' }, @{ fn = 'Invoke-RealGuest'; launch = 'Start-VM' })) {
+      $body = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $pair.fn }, $false).Body.Extent.Text
+      $claim = $body.IndexOf('Use-OwnerApproval'); $launch = $body.IndexOf($pair.launch)
+      Assert ($claim -gt 0 -and $launch -gt $claim -and ($body.Substring($claim, $launch - $claim) -split "`n").Count -le 5) "$($pair.fn) asks the owner right before $($pair.launch)"
+      $deadline = $body.LastIndexOf('$deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)')
+      Assert ($deadline -gt $claim -and $deadline -lt $launch) "$($pair.fn) starts the timeout after the owner answers and before $($pair.launch)"
+      $grace = $body.IndexOf('$graceUntil = ')
+      Assert ($grace -lt 0 -or $grace -gt $claim) "$($pair.fn) starts the grace period after the owner answers"
+    }
+    Assert ($text -match '(?s)if \(-not \$DryRun\) \{\s+\$evidence\.approval\.kind = ''owner-interactive''.*?Assert-OwnerApprovalPreflight') 'real-mode preflight checks owner approval without asking yet'
+    Assert ($text -match '(?s)if \(\$DryRun\) \{\s+try \{ \[IO\.File\]::Move\(\$approvalPath') 'the plain ledger is consumed only in dry runs'
+    Assert ($text -notmatch 'Read-BoundedJson \$path \$MaxRecordBytes[^\n]*grant') 'real mode reads no grant file'
+  }
+  Test-Case 'sandbox process guard and cleanup accept zero mocked processes under StrictMode' {
+    Test-SandboxProcessCount $false
+  }
+
+  Test-Case 'sandbox process guard refuses one mocked process and cleanup waits under StrictMode' {
+    Test-SandboxProcessCount $true
+  }
+
+  Test-Case 'shipped config lists no real-mode host and only the synthetic workload' {
+    $config = [IO.File]::ReadAllText((Join-Path $Source 'r3-harness.config.json')) | ConvertFrom-Json
+    Assert (@($config.realMode.allowedHosts).Count -eq 0) 'allowedHosts is empty'
+    Assert ($config.workload.kind -ceq 'synthetic' -and $config.label -ceq 'SYNTHETIC') 'synthetic only'
+    Assert ($config.realMode.backend -ceq 'windows-sandbox') 'one backend, Windows Sandbox'
+    Assert ((Get-FileHash (Join-Path $Source 'r3-sandbox.wsb.template') -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $config.realMode.windowsSandbox.templateSha256) 'template pin matches the shipped file'
+    Assert ((Get-FileHash (Join-Path $Source 'R3GuestRunner.ps1') -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $config.realMode.windowsSandbox.runnerSha256) 'runner pin matches the shipped file'
+  }
+
+  Test-Case 'dry run completes a synthetic canary, consumes the approval once and refuses replay' {
+    $root = New-Harness
+    $hash = New-Snapshot $root $OkCanary
+    $id = New-Approval $root $hash
+    $first = Invoke-Harness $root $hash $id
+    Assert ($first.outcome.status -eq 'completed' -and $first.outcome.stopReason -eq 'none') 'completed'
+    Assert ($first.approval.consumed -and $first.snapshot.verifiedBeforeImport -and $first.snapshot.stagedCopySha256 -eq $hash) 'approval consumed and bytes verified'
+    Assert ($first.isolation.evidence -eq 'mocked' -and $first.output.bytes -eq 64 -and -not $first.output.truncated) 'mocked isolation and bounded output'
+    Assert ($first.backend -eq 'windows-sandbox' -and $first.guest.resultImported -and $first.guest.hashVerified -and $first.guest.observedSha256 -eq $hash) 'guest re-verified the approved bytes'
+    Assert ($first.guest.probes.evidence -eq 'mocked' -and $first.guest.probes.network.blocked -and $first.guest.probes.network.attempted -eq 0) 'probes mocked, none attempted'
+    Assert ($null -ne $first.sandbox.renderedSha256 -and $first.isolation.noNetwork.passed -and $first.isolation.noSharedMounts.passed -and $first.isolation.noHostControlInterfaces.passed) 'rendered sandbox config passed its checks'
+    # PowerShell 7 ConvertFrom-Json yields [DateTime] for ISO strings and [long] for integers; the schema check must accept both.
+    $first.startedAt = [DateTime]::UtcNow; $first.endedAt = [DateTime]::UtcNow; $first.output.bytes = [long]$first.output.bytes
+    $pwsh7Errors = @(Test-SchemaNode $first $Schema '$')
+    Assert ($pwsh7Errors.Count -eq 0) ('PowerShell 7 value types match the schema: ' + ($pwsh7Errors -join '; '))
+    $replay = Invoke-Harness $root $hash $id
+    Assert ($replay.outcome.stopReason -eq 'approval' -and $replay.outcome.status -eq 'refused' -and -not $replay.approval.consumed) 'replay refused'
+  }
+
+  Test-Case 'hash mismatch stops before import and leaves the approval unspent' {
+    $root = New-Harness
+    $approved = 'a' * 64
+    $null = New-Snapshot $root $OkCanary -NameAs $approved
+    $id = New-Approval $root $approved
+    $record = Invoke-Harness $root $approved $id
+    Assert ($record.outcome.status -eq 'stopped' -and $record.outcome.stopReason -eq 'hash-mismatch') 'hash-mismatch stop'
+    Assert (-not $record.snapshot.verifiedBeforeImport -and $null -eq $record.snapshot.stagedCopySha256 -and -not $record.approval.consumed) 'nothing imported, approval unspent'
+    Assert (Test-Path (Join-Path $root "state/approvals/$id.json")) 'approval record still present'
+  }
+
+  Test-Case 'timeout stops and disposes the guest' {
+    $root = New-Harness
+    $hash = New-Snapshot $root @{ kind = 'synthetic-canary'; emitBytes = 16; sleepMilliseconds = 60000; exitCode = 0 }
+    $id = New-Approval $root $hash
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $record = Invoke-Harness $root $hash $id -Timeout 2
+    $watch.Stop()
+    Assert ($record.outcome.stopReason -eq 'timeout' -and $record.limits.timeoutEnforced) 'timeout stop'
+    Assert ($watch.Elapsed.TotalSeconds -lt 30) "stopped promptly ($([int]$watch.Elapsed.TotalSeconds)s)"
+  }
+
+  Test-Case 'output cap stops the guest while it runs and keeps only the capped bytes' {
+    $root = New-Harness
+    $hash = New-Snapshot $root @{ kind = 'synthetic-canary'; emitBytes = 2000000; sleepMilliseconds = 0; exitCode = 0 }
+    $id = New-Approval $root $hash
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $record = Invoke-Harness $root $hash $id -MaxOutput 1024
+    $watch.Stop()
+    Assert ($record.outcome.stopReason -eq 'output-cap' -and $record.output.truncated -and $record.limits.outputCapEnforced) 'output-cap stop'
+    Assert ($record.output.bytes -gt 1024 -and $record.output.bytes -le (1024 + 8192)) "guest stopped within one read of the cap ($($record.output.bytes) bytes)"
+    Assert ($watch.Elapsed.TotalSeconds -lt 15) "stopped while running ($([int]$watch.Elapsed.TotalSeconds)s)"
+    $expected = [Text.Encoding]::ASCII.GetBytes(('R3-SYNTHETIC-CANARY ' * 52).Substring(0, 1024))
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $expectedHash = ([BitConverter]::ToString($sha.ComputeHash($expected)) -replace '-', '').ToLowerInvariant() } finally { $sha.Dispose() }
+    Assert ($record.output.sha256 -eq $expectedHash) 'evidence hashes exactly the first MaxOutputBytes bytes'
+  }
+
+  Test-Case 'failed mock isolation stops before the workload runs (hyper-v backend)' {
+    $root = New-Harness { param($c) $c.realMode.backend = 'hyper-v'; $c.dryRun.mockGuest.networkAdapters = 1; $c.dryRun.mockGuest.hostControlInterfaces = @('Guest Service Interface') }
+    $hash = New-Snapshot $root $OkCanary
+    $id = New-Approval $root $hash
+    $record = Invoke-Harness $root $hash $id
+    Assert ($record.outcome.stopReason -eq 'isolation' -and $record.isolation.noNetwork.passed -eq $false -and $record.isolation.noHostControlInterfaces.passed -eq $false) 'isolation stop'
+    Assert ($record.output.bytes -eq 0 -and -not $record.limits.timeoutEnforced) 'workload never started'
+  }
+
+  Test-Case 'expired, missing and mismatched approvals are refused' {
+    $root = New-Harness
+    $hash = New-Snapshot $root $OkCanary
+    $expired = New-Approval $root $hash -ExpiresInSeconds -1
+    Assert ((Invoke-Harness $root $hash $expired).outcome.stopReason -eq 'approval') 'expired refused'
+    Assert ((Invoke-Harness $root $hash ([guid]::NewGuid().ToString())).outcome.stopReason -eq 'approval') 'missing refused'
+    $other = New-Approval $root ('b' * 64)
+    Assert ((Invoke-Harness $root $hash $other).outcome.stopReason -eq 'approval') 'other snapshot refused'
+  }
+
+  Test-Case 'non-synthetic or out-of-bounds workloads are refused without spending the approval' {
+    $root = New-Harness
+    $hash = New-Snapshot $root @{ kind = 'shell'; emitBytes = 1; sleepMilliseconds = 0; exitCode = 0 }
+    $id = New-Approval $root $hash
+    $record = Invoke-Harness $root $hash $id
+    Assert ($record.outcome.stopReason -eq 'workload-failed' -and -not $record.approval.consumed) 'refused'
+    $big = New-Snapshot $root @{ kind = 'synthetic-canary'; emitBytes = 999999999; sleepMilliseconds = 0; exitCode = 0 }
+    Assert ((Invoke-Harness $root $big (New-Approval $root $big)).outcome.stopReason -eq 'workload-failed') 'bounds refused'
+  }
+
+  Test-Case 'a failing synthetic workload is reported as stopped' {
+    $root = New-Harness
+    $hash = New-Snapshot $root @{ kind = 'synthetic-canary'; emitBytes = 8; sleepMilliseconds = 0; exitCode = 3 }
+    $record = Invoke-Harness $root $hash (New-Approval $root $hash)
+    Assert ($record.outcome.stopReason -eq 'workload-failed' -and $record.outcome.exitCode -eq 3) 'exit code recorded'
+  }
+
+  Test-Case 'invalid inputs are refused and not echoed' {
+    $root = New-Harness
+    $record = Invoke-Harness $root 'NOT-A-HASH' 'not-an-id'
+    Assert ($record.outcome.stopReason -eq 'invalid-input' -and $null -eq $record.inputs.approvedSnapshotSha256 -and $null -eq $record.inputs.approvalId) 'invalid input'
+    Assert ((Invoke-Harness $root ('c' * 64) ([guid]::NewGuid().ToString()) -Timeout 0).outcome.stopReason -eq 'invalid-input') 'timeout range'
+    Assert ((Invoke-Harness $root ('c' * 64) ([guid]::NewGuid().ToString()) -MaxOutput 2000000).outcome.stopReason -eq 'invalid-input') 'output range'
+  }
+
+  Test-Case 'missing config refuses in dry-run and real mode' {
+    $root = New-Harness -NoConfig
+    Assert ((Invoke-Harness $root ('d' * 64) ([guid]::NewGuid().ToString())).outcome.stopReason -eq 'config') 'dry-run refused'
+    Assert ((Invoke-Harness $root ('d' * 64) ([guid]::NewGuid().ToString()) -Real).outcome.stopReason -eq 'config') 'real refused'
+  }
+
+  Test-Case 'real mode refuses on a host the config does not name, before any approval or Hyper-V step' {
+    $root = New-Harness { param($c) $c.realMode.allowedHosts = @('r3-approved-test-host-that-is-not-this-one') }
+    $hash = New-Snapshot $root $OkCanary
+    $id = New-Approval $root $hash
+    $record = Invoke-Harness $root $hash $id -Real
+    Assert ($record.outcome.stopReason -eq 'host-not-allowed' -and $record.mode -eq 'real') 'host refused'
+    Assert (-not $record.approval.matched -and (Test-Path (Join-Path $root "state/approvals/$id.json"))) 'approval untouched'
+    $empty = New-Harness
+    Assert ((Invoke-Harness $empty $hash $id -Real).outcome.stopReason -eq 'host-not-allowed') 'empty allow-list refused'
+  }
+
+  Test-Case 'config paths cannot escape the harness directory' {
+    $root = New-Harness { param($c) $c.paths.workRoot = '../outside' }
+    Assert ((Invoke-Harness $root ('e' * 64) ([guid]::NewGuid().ToString())).outcome.stopReason -eq 'config') 'escape refused'
+  }
+
+  Test-Case 'hyper-v backend dry run also stops the guest at the output cap while it runs' {
+    $root = New-Harness { param($c) $c.realMode.backend = 'hyper-v' }
+    $hash = New-Snapshot $root @{ kind = 'synthetic-canary'; emitBytes = 2000000; sleepMilliseconds = 0; exitCode = 0 }
+    $record = Invoke-Harness $root $hash (New-Approval $root $hash) -MaxOutput 1024
+    Assert ($record.backend -eq 'hyper-v' -and $record.outcome.stopReason -eq 'output-cap' -and $record.output.bytes -le (1024 + 8192)) 'stdout channel capped'
+  }
+
+  Test-Case 'an in-guest probe that is not blocked voids the run before the workload' {
+    $root = New-Harness { param($c) $c.dryRun.mockProbes.networkBlocked = $false }
+    $hash = New-Snapshot $root $OkCanary
+    $record = Invoke-Harness $root $hash (New-Approval $root $hash)
+    Assert ($record.outcome.status -eq 'stopped' -and $record.outcome.stopReason -eq 'isolation' -and $record.outcome.message -like 'Run void*network*') 'kill rule'
+    Assert ($record.guest.probes.network.blocked -eq $false -and $record.guest.probes.hostShare.blocked -and $record.output.bytes -eq 0) 'workload never ran'
+  }
+
+  Test-Case 'a sandbox template or guest runner that differs from its pin is refused before the approval is touched' {
+    foreach ($file in 'r3-sandbox.wsb.template', 'R3GuestRunner.ps1') {
+      $root = New-Harness
+      [IO.File]::AppendAllText((Join-Path $root $file), "`n")
+      $hash = New-Snapshot $root $OkCanary
+      $id = New-Approval $root $hash
+      $record = Invoke-Harness $root $hash $id
+      Assert ($record.outcome.stopReason -eq 'config' -and -not $record.approval.matched -and (Test-Path (Join-Path $root "state/approvals/$id.json"))) "$file pin enforced"
+    }
+  }
+
+  Test-Case 'the sandbox config check fails networking, extra folders, redirections and a changed logon command' {
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ('r3w-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
+    $null = New-Item -ItemType Directory -Path $dir
+    $script:Temps.Add($dir)
+    $in = Join-Path $dir 'in'; $out = Join-Path $dir 'out'
+    $template = [IO.File]::ReadAllText((Join-Path $Source 'r3-sandbox.wsb.template')).Replace('__R3_INPUT__', $in).Replace('__R3_OUTPUT__', $out)
+    $check = {
+      param([string]$Xml)
+      $path = Join-Path $dir ([guid]::NewGuid().ToString('N') + '.wsb')
+      [IO.File]::WriteAllText($path, $Xml)
+      & (Join-Path $Source 'Test-R3GuestIsolation.ps1') -SandboxConfigPath $path -ExpectedInputFolder $in -ExpectedOutputFolder $out
+    }
+    $good = & $check $template
+    Assert ($good.evidence -eq 'configured' -and $good.noNetwork.passed -and $good.noSharedMounts.passed -and $good.noCredentials.passed -and $good.noHostControlInterfaces.passed) 'pinned template passes'
+    Assert (-not (& $check $template.Replace('<Networking>Disable', '<Networking>Default')).noNetwork.passed) 'networking on fails'
+    $extra = $template.Replace('</MappedFolders>', "<MappedFolder><HostFolder>C:\Users</HostFolder><ReadOnly>true</ReadOnly></MappedFolder></MappedFolders>")
+    $extraResult = & $check $extra
+    Assert (-not $extraResult.noSharedMounts.passed -and -not $extraResult.noCredentials.passed) 'extra mapped folder fails'
+    Assert (-not (& $check $template.Replace('<ReadOnly>true</ReadOnly>', '<ReadOnly>false</ReadOnly>')).noSharedMounts.passed) 'writable input fails'
+    Assert (-not (& $check $template.Replace('<ClipboardRedirection>Disable', '<ClipboardRedirection>Enable')).noHostControlInterfaces.passed) 'clipboard fails'
+    Assert (-not (& $check $template.Replace('R3GuestRunner.ps1</Command>', 'other.ps1</Command>')).noHostControlInterfaces.passed) 'changed logon command fails'
+  }
+
+  Test-Case 'the guest runner refuses to run when the bytes it sees differ from the approved digest' {
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ('r3g-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
+    $in = Join-Path $dir 'in'; $out = Join-Path $dir 'out'
+    $null = New-Item -ItemType Directory -Path $in, $out
+    $script:Temps.Add($dir)
+    $root = New-Harness
+    $hash = New-Snapshot $root $OkCanary
+    Copy-Item (Join-Path $root "state/snapshots/$hash.zip") (Join-Path $in 'snapshot.zip')
+    $run = [ordered]@{ runId = [guid]::NewGuid().ToString(); label = 'SYNTHETIC'; snapshotSha256 = ('f' * 64); maxEmitBytes = 1024; maxSleepMilliseconds = 1000; probeMode = 'mock'; mockProbes = @{ networkBlocked = $true; hostShareBlocked = $true; credentialsBlocked = $true } }
+    [IO.File]::WriteAllText((Join-Path $in 'r3-run.json'), ($run | ConvertTo-Json))
+    $null = & (Join-Path $Source 'R3GuestRunner.ps1') -InputRoot $in -OutputRoot $out -NoShutdown
+    $result = [IO.File]::ReadAllText((Join-Path $out 'result.json')) | ConvertFrom-Json
+    Assert ($result.hashVerified -eq $false -and $result.observedSha256 -eq $hash -and -not $result.workloadRan -and $null -eq $result.probes) 'nothing probed or run'
+    Assert (-not (Test-Path (Join-Path $out 'output.bin'))) 'no output written'
+  }
+} finally {
+  foreach ($temp in $script:Temps) { Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+Write-Host ("Tier 1: {0} passed, {1} failed (PowerShell {2} {3})" -f $script:Passed, $script:Failures.Count, $PSVersionTable.PSVersion, $PSVersionTable.PSEdition)
+if ($script:Failures.Count) { exit 1 }
+exit 0

@@ -1,0 +1,246 @@
+# R3 synthetic test harness
+
+**Status: R3 execution stays blocked.** This harness tests the launch steps on
+synthetic workloads only. It is not connected to `executeTask` or `ccon run`.
+It touches no live cloud resources, credentials or R4 work, and it doesn't
+enable an isolated backend. Under the owner-endorsed D-SBX decision, the
+configured backend is a disposable **Windows Sandbox** guest. No real run has
+happened on any host, so nothing here is evidence of guest isolation yet.
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `Invoke-R3SyntheticTest.ps1` | Runs one synthetic workload and writes one evidence record. |
+| `R3GuestRunner.ps1` | Runs inside the guest: hash check, negative probes, then the inert canary. Pinned by SHA-256. |
+| `r3-sandbox.wsb.template` | Pinned Windows Sandbox configuration. Networking, clipboard, printer, audio, video and vGPU off. Two per-run folders only. |
+| `Test-R3GuestIsolation.ps1` | Checks network, shared mounts, credentials and host-control interfaces from the rendered `.wsb` file (or Hyper-V settings). Read-only. |
+| `r3-evidence.schema.json` | JSON Schema (draft-07) for each evidence record. Every record is labelled `SYNTHETIC` with `r3ExecutionEnabled: false`. |
+| `r3-harness.config.json` | Backend, allowed hosts, pins, workload bounds and paths. Ships with **no** allowed host. |
+| `Test-R3Harness.Tier1.ps1` | Tier 1 tests (`-DryRun` and refusals). No Pester needed; runs on Windows PowerShell 5.1 and PowerShell 7. |
+| `.gitignore` | Keeps `state/` (snapshots, approvals, staging, evidence) out of Git. |
+
+The workflow is [`.github/workflows/r3-harness-tier1.yml`](../../.github/workflows/r3-harness-tier1.yml).
+
+## Inputs
+
+The harness takes exactly four inputs:
+
+```powershell
+./Invoke-R3SyntheticTest.ps1 -ApprovedSnapshotSha256 <64 lowercase hex> -ApprovalId <UUID v4> `
+  -TimeoutSeconds <1-600> -MaxOutputBytes <1-1048576> [-DryRun]
+```
+
+`-DryRun` selects the mock mode. Everything else comes from
+`r3-harness.config.json` beside the script. If the config is missing, invalid,
+not labelled `SYNTHETIC`, or names a path that escapes this directory, the
+harness refuses.
+
+## What one run does
+
+1. Validates the four inputs.
+2. Loads the config. It must name exactly one backend (`windows-sandbox` or `hyper-v`). For Windows Sandbox, the template and guest runner must match their SHA-256 pins.
+3. In real mode, refuses unless `[Environment]::MachineName` is in `realMode.allowedHosts`. This happens before any approval or backend step.
+4. Checks the approval without spending it. A dry run reads the plain test ledger record `state/approvals/<id>.json`, which must bind this approval id, the snapshot digest and the `SYNTHETIC` label, and must not be expired. Real mode checks only that the approval id is unused and the owner approval broker is present; it asks the owner later (see [Real-mode approval](#real-mode-approval-owner-at-an-interactive-terminal)).
+5. Hashes `state/snapshots/<digest>.zip`. A mismatch stops the run before import and leaves the approval unspent.
+6. Reads `canary.json` from the archive as data and checks it is a `synthetic-canary` with bounded `emitBytes`, `sleepMilliseconds` and `exitCode`. Anything else is refused. Snapshot content is never executed.
+7. A dry run consumes its ledger record by atomic rename to `<id>.consumed.json`. Real mode instead asks the owner once, immediately before the guest starts (step 10). Replays are refused.
+8. Copies the snapshot to private staging and hashes the copy again.
+9. Creates the guest and checks isolation. Any failed control stops the run before the workload starts. For Windows Sandbox, the guest also re-hashes the snapshot and runs the negative probes before the workload. A hash mismatch stops the run, and any probe that is not blocked voids it (kill rule).
+10. Runs the synthetic workload under the timeout and output cap. The host reads the guest's output while the guest runs, counts every byte, and stops the guest as soon as the count passes `MaxOutputBytes` or the timeout is reached. Every backend uses this monitor (`Wait-GuestOutput`).
+11. Keeps at most `MaxOutputBytes` in memory. Evidence records only the observed byte count and the SHA-256 of the kept bytes, marked untrusted, never the text.
+12. Disposes of the guest and staging, then writes `state/evidence/<runId>.json`.
+
+Once the approval is consumed, any later stop spends it; a retry needs a new approval.
+
+## Real-mode approval (owner at an interactive terminal)
+
+The approval authority is the owner, answering in an interactive terminal. Real
+mode never reads an approval file, and never accepts the plain dry-run ledger,
+an approval id or a matching snapshot hash as approval.
+
+The approval is bound to this run exactly:
+
+- `snapshotSha256`: the approved snapshot digest;
+- `operation`: `r3-synthetic-canary`;
+- `timeoutSeconds` and `maxOutputBytes`: the run's limits;
+- `runnerProfileSha256`: the pinned runner profile (backend plus the template and guest-runner pins, or the Hyper-V base image).
+
+At preflight the harness only checks that the approval id is unused and that
+the broker (`node` and `packages/cli/dist/index.js`) is present. Immediately
+before `WindowsSandbox.exe` or `Start-VM` it:
+
+1. Reserves the approval id by creating `state/approvals/<id>.owner-approval.json`
+   exclusively. The id is then spent whatever happens next, so a refused, failed
+   or ambiguous attempt can never be retried; a retry needs a fresh approval id
+   and a fresh owner decision.
+2. Runs `node packages/cli/dist/index.js r3-approve --request-id <id> --snapshot <sha256>
+   --operation r3-synthetic-canary --timeout <s> --max-output <bytes> --runner-profile <sha256>`
+   with this terminal as its stdin and stderr, capturing only its stdout.
+3. Launches only if the broker exits `0` and its one JSON line says the owner
+   approved at `interactive-terminal`, the grant was claimed, the request id and
+   every binding field and digest match this run, and it has not expired.
+   The decision (accepted or refused, with the reason) is written into the
+   reservation file and the evidence (`approval.approver`, `approval.grantId`).
+
+The broker (`packages/cli/src/r3-owner-approval.ts`) recomputes the runner
+profile from the config pins and the pinned files and refuses a mismatch before
+showing anything. It then shows the exact binding with the existing
+`TerminalApprover` prompt. The owner must type the confirmation code derived
+from those exact values. A non-interactive process, end of input, Ctrl-C or any
+other answer refuses. On approval it issues a `ProtectedApprovalGate` grant and
+claims it once, in the same process. The grant ledger is authenticated with a
+random key generated in that process, kept only in memory and never written,
+so no grant file written by anyone else, and no grant from another broker
+process, can be claimed.
+
+Limits of this design:
+
+- The harness trusts the broker's stdout only because it started the broker
+  itself. The broker is not pinned: `node` is whichever `node` comes first on
+  `PATH`, and `packages/cli/dist/index.js` is an unhashed build output that may
+  be stale or modified. The harness does not cryptographically verify the
+  answer, so the evidence keeps `approval.authenticated: false`. Anyone who can
+  change `PATH` order, put another `node` ahead of the real one, edit the
+  repository or rebuild or modify `dist` can fake the answer. Here the owner and
+  the operator are the same person; the boundary keeps unattended automation and
+  self-created files from approving, not the owner from themselves.
+- `TerminalApprover` checks only that stdin and stderr are TTYs. Processes
+  without a TTY (CI, piped automation) cannot approve. An agent driving a
+  pseudo-terminal on the owner's workstation could still answer the prompt, so
+  the owner must run the canary personally, with no agent-driven terminal in use.
+- The timeout starts after the owner answers, immediately before the guest
+  starts, so prompt time is not taken from the approved timeout.
+- Tier 1 simulates the owner's answer, and also runs the real broker with piped
+  stdin to show that it refuses. No real owner approval has been given through
+  this path and no guest has been launched with it.
+
+Exit codes: `0` completed, `2` stopped or refused, `1` harness error. Every
+invocation writes exactly one evidence record.
+
+## Dry-run (Tier 1)
+
+For the Windows Sandbox backend, the dry run uses the same per-run input and
+output folders and the same rendered `.wsb` file. The isolation checks run
+against that file. In place of the sandbox, it runs the pinned
+`R3GuestRunner.ps1` as a local child process, which reports mock probe results
+from `dryRun.mockProbes` and attempts no network, share or credential access.
+For the Hyper-V backend, the guest is a child process that writes canary bytes
+to its standard output. In both cases only `canary.json` is acted on; snapshot
+content is never run, and results are labelled `mocked`.
+**Mocked results prove the harness logic, never isolation.**
+
+Run the tests the same way CI does:
+
+```powershell
+pwsh -NoProfile -File tests/r3-harness/Test-R3Harness.Tier1.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File tests/r3-harness/Test-R3Harness.Tier1.ps1
+```
+
+### What the workflow guarantees about the network
+
+The workflow runs only `-DryRun` tests on GitHub-hosted runners, with
+`permissions: contents: read` and no secrets. It has no `pull_request` or
+`pull_request_target` trigger.
+
+"No network access" means the workflow requests none and the tests use none.
+It does **not** mean egress is blocked: hosted runners keep their default
+outbound network.
+
+## Real mode with Windows Sandbox (D-SBX): built, not yet run
+
+This is the configured backend (`realMode.backend: windows-sandbox`). Under
+the owner-endorsed D-SBX decision it replaces the need for a dedicated Hyper-V
+host for **synthetic** verification only. The claim is "configured, probed,
+disposable", never dedicated-host isolation.
+
+A real run:
+
+1. Creates per-run `in` (read-only in the guest) and `out` (writable) folders under staging. `in` holds `snapshot.zip` (re-hashed), the pinned `R3GuestRunner.ps1` (re-hashed) and `r3-run.json`.
+2. Renders the pinned `r3-sandbox.wsb.template` with those two paths and records its SHA-256. `Test-R3GuestIsolation.ps1` then checks it: networking off, only the two approved folders (input read-only), clipboard, printer, audio, video and vGPU off, no unknown settings, and the logon command is the pinned runner. This evidence is labelled `configured`.
+3. Refuses if Windows Sandbox is missing, or if another sandbox is already running (it will not stop someone else's).
+4. Launches `WindowsSandbox.exe` with the rendered file. Inside the guest, the runner:
+   - re-hashes the snapshot against the approved digest;
+   - probes the network (DNS lookup, TCP connect to 1.1.1.1:443);
+   - probes host shares (writing to the read-only input folder, the host admin share, `\\tsclient`, mapped drives);
+   - probes credentials (Credential Manager entries, credential-like variable names, credential files; counts only, no values).
+
+   Only when the hash matches and every probe is blocked does it run the canary. It writes `out\output.bin`, then `out\result.json`, and shuts down.
+5. The host reads `out\output.bin` as it grows and stops the sandbox at `MaxOutputBytes` or the timeout. It then closes all `WindowsSandbox*` processes, imports the bounded `result.json` and applies the kill rule.
+
+Limits, all **unverified** until a real run:
+
+- The output folder is a writable host share by design. The guest writes into
+  it, so a malicious guest could write other files there before the cap check
+  fires. The workload is synthetic, and staging is deleted after the run.
+- Probe results are self-reported by the pinned runner inside the guest. They
+  are evidence of what the guest could not do, but the host cannot re-run them.
+- `ProtectedClient`, the `SandboxFolder` element and the process names used
+  for disposal depend on the Windows build. They have not been observed on a
+  host with Windows Sandbox enabled.
+- Real mode needs the owner's live approval at an interactive terminal: see
+  [Real-mode approval](#real-mode-approval-owner-at-an-interactive-terminal).
+
+### D-SBX evidence package
+
+| Package item | Source |
+|---|---|
+| Copilot per-repository sandbox policy summary (screenshot) | Taken by the owner; not produced by the harness |
+| Pinned sandbox configuration and hash | `sandbox.templateSha256`, `sandbox.renderedSha256`, `sandbox.runnerSha256` |
+| Snapshot hash, approval id, in-guest hash check | `inputs`, `snapshot`, `guest.hashVerified`, `guest.observedSha256` |
+| Harness evidence (timeout, output cap, cleanup), labelled SYNTHETIC | The evidence record |
+| In-guest negative probes | `guest.probes` (`evidence: observed` only on a real run) |
+| Independent reviewer's assurance state | Added by the reviewer; the harness never sets it |
+
+### Enabling Windows Sandbox (owner action)
+
+Windows Sandbox needs Windows 10/11 Pro, Enterprise or Education,
+virtualization enabled in firmware, and an **elevated** PowerShell outside any
+agent sandbox:
+
+```powershell
+Enable-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM -All
+# Restart Windows, then confirm:
+Get-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM
+Test-Path "$env:WINDIR\System32\WindowsSandbox.exe"
+```
+
+Then add the test host's `[Environment]::MachineName` to
+`realMode.allowedHosts`. That edit is a reviewed decision, not part of this
+change.
+
+## Real mode with Hyper-V (alternative backend): unverified design
+
+Real mode with `realMode.backend: hyper-v` needs a host named in `realMode.allowedHosts`, Windows Hyper-V, and a
+pinned guest base image (`baseImagePath` and `baseImageSha256`) that holds no
+credentials. It is intended to:
+
+- Create a differencing OS disk and a small data disk carrying `snapshot.zip`, re-hashed on the data disk, and `r3-run.json`.
+- Create a Generation 2 VM, remove every network adapter, disable every integration service, turn checkpoints off, and attach COM1 to a per-run named pipe `\\.\pipe\r3-output-<runId>`.
+- Run `Test-R3GuestIsolation.ps1`, which uses read-only `Get-VM*` cmdlets. The only COM port it accepts is COM1 on that exact pipe; any other port fails the host-control check.
+- Start the VM, connect to the pipe as a read-only client and read it with `Wait-GuestOutput`. The guest is turned off as soon as its output passes `MaxOutputBytes` or the timeout is reached.
+- After power-off, mount the data disk read-only, read only `exitcode.txt`, then remove the VM and its disks.
+
+The guest image must run the synthetic canary from the data disk, write its
+output to COM1, write `exitcode.txt` to the data disk and shut down. The host
+never writes to the pipe and there is no PowerShell Direct or other
+host-to-guest channel. Bytes the guest writes to COM1 before the host connects
+are dropped by the virtual serial port, not stored.
+
+What is unverified and not implemented:
+
+- This path has not run on any host. Hyper-V was access-denied in the
+  development sandbox, so every real-mode result here is **unverified**,
+  including the COM1 pipe behaviour and the live output cap. Tier 1 proves the
+  shared monitor stops a running mock guest at the cap; it does not prove the
+  same on Hyper-V.
+- The output pipe uses Hyper-V's default pipe security. Another local process
+  on the test host that connects first could read or block the output; the
+  harness would then fail to attach and stop the guest. The test host should
+  run nothing else.
+- `noCredentials` relies on the pinned image digest and on passing no host
+  credential. The harness does not inspect guest contents.
+- The dry-run ledger is plain files and is never approval authority. Real
+  mode accepts only the owner's live answer through `ccon r3-approve`.
+- No self-hosted runner workflow exists. Tier 2, real mode on an approved
+  host, needs a separate review and decision.
