@@ -5,7 +5,7 @@
   "description": "One record per harness invocation. SYNTHETIC only; never evidence that R3 execution is enabled.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "label", "r3ExecutionEnabled", "runId", "mode", "localAllowlistSha256", "inputs", "config", "backend", "sandbox", "guest", "approval", "snapshot", "isolation", "workload", "limits", "outcome", "output", "cleanup", "startedAt", "endedAt"],
+  "required": ["schemaVersion", "label", "r3ExecutionEnabled", "runId", "mode", "repository", "localAllowlistHmacSha256", "inputs", "config", "backend", "sandbox", "hostNetwork", "guest", "approval", "snapshot", "isolation", "workload", "limits", "outcome", "output", "cleanup", "startedAt", "endedAt"],
   "definitions": {
     "sha256OrNull": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
     "probe": {
@@ -29,12 +29,21 @@
     }
   },
   "properties": {
-    "schemaVersion": { "const": 2 },
+    "schemaVersion": { "const": 4 },
     "label": { "const": "SYNTHETIC" },
     "r3ExecutionEnabled": { "const": false },
     "runId": { "type": "string", "pattern": "^[a-f0-9-]{36}$" },
     "mode": { "enum": ["dry-run", "real"] },
-    "localAllowlistSha256": { "$ref": "#/definitions/sha256OrNull", "description": "SHA-256 of the exact owner-local allowlist bytes that passed the host gate, or null if it did not pass or was not checked. The hostname is not recorded." },
+    "repository": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["commitSha", "dirty"],
+      "properties": {
+        "commitSha": { "type": ["string", "null"], "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$" },
+        "dirty": { "type": ["boolean", "null"], "description": "Worktree status at preflight, including untracked files. Null means Git provenance was unavailable." }
+      }
+    },
+    "localAllowlistHmacSha256": { "$ref": "#/definitions/sha256OrNull", "description": "HMAC-SHA-256 of the exact accepted owner-local allowlist bytes, or null if the gate was not passed. Neither the hostname nor the key is recorded." },
     "inputs": {
       "type": "object",
       "additionalProperties": false,
@@ -66,14 +75,26 @@
         "renderedSha256": { "$ref": "#/definitions/sha256OrNull" }
       }
     },
+    "hostNetwork": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["evidence", "samples", "outboundSeen"],
+      "properties": {
+        "evidence": { "enum": ["not-run", "host-observed"] },
+        "samples": { "type": "integer", "minimum": 0 },
+        "outboundSeen": { "type": ["boolean", "null"], "description": "Sandbox process tree observed in TCP SynSent during polling. False is not proof of no egress. Null means no successful samples." }
+      }
+    },
     "guest": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["resultImported", "hashVerified", "observedSha256", "probes"],
+      "required": ["resultImported", "hashVerified", "observedSha256", "startedAt", "endedAt", "probes"],
       "properties": {
         "resultImported": { "type": "boolean" },
         "hashVerified": { "type": ["boolean", "null"], "description": "In-guest SHA-256 check of the imported snapshot against the approved digest." },
         "observedSha256": { "$ref": "#/definitions/sha256OrNull" },
+        "startedAt": { "type": ["string", "null"], "format": "date-time" },
+        "endedAt": { "type": ["string", "null"], "format": "date-time" },
         "probes": {
           "type": "object",
           "additionalProperties": false,
@@ -90,12 +111,14 @@
     "approval": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["kind", "matched", "consumed", "authenticated", "bindingSha256", "approver", "grantId"],
+      "required": ["kind", "matched", "consumed", "authenticated", "bindingSha256", "approver", "grantId", "nodeSha256", "brokerSha256"],
       "properties": {
         "kind": { "enum": ["dry-run-ledger", "owner-interactive", null], "description": "Dry runs use the plain test ledger; real mode accepts only the owner's live answer from the ccon r3-approve broker. null when the run stopped before approval." },
         "matched": { "type": "boolean" },
         "consumed": { "type": "boolean" },
-        "authenticated": { "const": false, "description": "The harness does not cryptographically verify the broker's answer. Authority comes from the owner typing the confirmation code at an interactive terminal; the broker's one-use grant is authenticated only inside its own process." },
+        "authenticated": { "type": "boolean", "description": "True only when the harness accepts an owner approval over the per-attempt authenticated channel and verifies both executable pins. This is not a user-presence attestation." },
+        "nodeSha256": { "$ref": "#/definitions/sha256OrNull" },
+        "brokerSha256": { "$ref": "#/definitions/sha256OrNull" },
         "bindingSha256": { "$ref": "#/definitions/sha256OrNull", "description": "Digest of the snapshot, operation, timeout, output cap and runner profile the owner approved." },
         "approver": { "enum": ["interactive-terminal", null], "description": "Set only when the owner approved in an interactive terminal." },
         "grantId": { "type": ["string", "null"], "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$", "description": "The broker's one-use grant id, already claimed. Evidence only, never reusable as approval." }

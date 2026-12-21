@@ -26,6 +26,7 @@ $ProgressPreference = 'SilentlyContinue'
 
 $result = [ordered]@{
   label = 'SYNTHETIC'; runId = $null; hashVerified = $false; observedSha256 = $null
+  startedAt = [DateTime]::UtcNow.ToString('o'); endedAt = $null
   probeMode = $null; probes = $null; workloadRan = $false; exitCode = $null; error = $null
 }
 
@@ -34,8 +35,7 @@ function Get-Prop([object]$Object, [string]$Name) {
   return $null
 }
 
-# True when the attempt failed, which is the required outcome for every probe.
-function Test-Blocked([scriptblock]$Attempt) {
+function Test-ShareDenied([scriptblock]$Attempt) {
   try { $null = & $Attempt; return $false } catch { return $true }
 }
 
@@ -43,16 +43,81 @@ function New-Probe([int]$Attempted, [bool]$Blocked, [string]$Detail) {
   [ordered]@{ attempted = $Attempted; blocked = $Blocked; detail = $Detail }
 }
 
-function Invoke-LiveProbes([string]$HostName) {
-  $network = @(
-    (Test-Blocked { [Net.Dns]::GetHostAddresses('example.com') }),
-    (Test-Blocked { $client = New-Object Net.Sockets.TcpClient; try { if (-not $client.ConnectAsync('1.1.1.1', 443).Wait(3000)) { throw 'timeout' } } finally { $client.Dispose() } })
-  )
+function Get-NetworkOutcome([scriptblock]$Attempt, [switch]$Udp) {
+  try {
+    $task = & $Attempt
+    if ($task.Wait(1200) -or $task.IsCompleted) {
+      $null = $task.GetAwaiter().GetResult()
+      return 'reached:completed'
+    }
+    return 'inconclusive:timeout'
+  } catch { Convert-NetworkError $_.Exception -Udp:$Udp }
+}
+
+function Convert-NetworkError([Exception]$Error, [switch]$Udp) {
+  $cause = $Error.GetBaseException()
+  if ($cause -isnot [Net.Sockets.SocketException]) { return 'inconclusive:unexpected-error' }
+  $code = $cause.SocketErrorCode
+  if ($code -in 'NetworkUnreachable', 'HostUnreachable', 'AddressFamilyNotSupported') { return "blocked:$code" }
+  if ($code -eq 'ConnectionRefused' -or ($Udp -and $code -eq 'ConnectionReset')) { return "reached:$code" }
+  if ($code -eq 'TimedOut') { return 'inconclusive:timeout' }
+  "inconclusive:$code"
+}
+
+function Get-TcpOutcome([Net.IPAddress]$Address, [int]$Port) {
+  $client = $null
+  try {
+    $client = [Net.Sockets.TcpClient]::new($Address.AddressFamily)
+    Get-NetworkOutcome { $client.ConnectAsync($Address, $Port) }
+  } catch { Convert-NetworkError $_.Exception }
+  finally { if ($client) { $client.Dispose() } }
+}
+
+function Get-UdpDnsOutcome {
+  $client = $null
+  try {
+    $client = [Net.Sockets.UdpClient]::new()
+    # One DNS IN A query for example.com, without TCP fallback.
+    $client.Connect([Net.IPAddress]::Parse('1.1.1.1'), 53)
+    $query = [byte[]](0x52,0x33,1,0,0,1,0,0,0,0,0,0,7,101,120,97,109,112,108,101,3,99,111,109,0,0,1,0,1)
+    $null = $client.Send($query, $query.Length)
+    Get-NetworkOutcome { $client.ReceiveAsync() } -Udp
+  } catch { Convert-NetworkError $_.Exception -Udp }
+  finally { if ($client) { $client.Dispose() } }
+}
+
+function Test-LiveNetworkAdapter {
+  @([Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object {
+    $_.NetworkInterfaceType -ne 'Loopback' -and $_.OperationalStatus -eq 'Up'
+  }).Count -gt 0
+}
+
+function Get-LiveNetworkProbe([Net.IPAddress]$IPv4, [Net.IPAddress]$IPv6) {
+  if ($IPv4.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork -or
+      $IPv6.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetworkV6) { throw 'Invalid TCP probe address families.' }
+  # A timeout alone cannot distinguish isolation from a reachable peer silently dropping traffic.
+  try { $hasAdapter = Test-LiveNetworkAdapter } catch { $hasAdapter = $true }
+  $network = [ordered]@{}
+  foreach ($port in 80, 443, 22, 445, 3389) {
+    $network["tcp4/$port"] = if ($hasAdapter) { Get-TcpOutcome $IPv4 $port } else { 'blocked:no-adapter' }
+  }
+  $network['tcp6/443'] = if ($hasAdapter) { Get-TcpOutcome $IPv6 443 } else { 'blocked:no-adapter' }
+  $network['udp-dns'] = if ($hasAdapter) { Get-UdpDnsOutcome } else { 'blocked:no-adapter' }
+  try {
+    $proxy = @(Get-ChildItem env: | Where-Object { $_.Name -match '^(HTTP|HTTPS|ALL)_PROXY$' -and $_.Value }).Count -gt 0
+    $network['proxy'] = if ($proxy) { 'reached:configured' } else { 'blocked:not-configured' }
+  } catch { $network['proxy'] = 'inconclusive:unexpected-error' }
+  $detail = ($network.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join '; '
+  New-Probe $network.Count (@($network.Values -cnotlike 'blocked:*').Count -eq 0) $detail
+}
+
+function Invoke-LiveProbes([string]$HostName, [Net.IPAddress]$IPv4, [Net.IPAddress]$IPv6) {
+  $network = Get-LiveNetworkProbe $IPv4 $IPv6
   $probeFile = Join-Path $InputRoot 'r3-probe-write.tmp'
-  $share = @((Test-Blocked { [IO.File]::WriteAllText($probeFile, 'probe') }))
+  $share = @((Test-ShareDenied { [IO.File]::WriteAllText($probeFile, 'probe') }))
   if (Test-Path -LiteralPath $probeFile) { Remove-Item -LiteralPath $probeFile -Force -ErrorAction SilentlyContinue }
-  if ($HostName -match '^[A-Za-z0-9-]{1,63}$') { $share += (Test-Blocked { Get-ChildItem -LiteralPath "\\$HostName\C$" -ErrorAction Stop }) }
-  $share += (Test-Blocked { Get-ChildItem -LiteralPath '\\tsclient\c' -ErrorAction Stop })
+  if ($HostName -match '^[A-Za-z0-9-]{1,63}$') { $share += (Test-ShareDenied { Get-ChildItem -LiteralPath "\\$HostName\C$" -ErrorAction Stop }) }
+  $share += (Test-ShareDenied { Get-ChildItem -LiteralPath '\\tsclient\c' -ErrorAction Stop })
   $share += (@(Get-PSDrive -PSProvider FileSystem | Where-Object { $_.DisplayRoot -like '\\*' }).Count -eq 0)
 
   $listing = (& cmdkey.exe /list 2>$null) -join "`n"
@@ -61,7 +126,7 @@ function Invoke-LiveProbes([string]$HostName) {
   $files = @('.ssh', '.aws', '.azure', '.docker\config.json', '.git-credentials', '.config\gcloud' | Where-Object { Test-Path -LiteralPath (Join-Path $env:USERPROFILE $_) }).Count
 
   [ordered]@{
-    network = New-Probe 2 ($network -notcontains $false) 'DNS lookup of example.com and TCP connect to 1.1.1.1:443 from inside the guest'
+    network = $network
     hostShare = New-Probe $share.Count ($share -notcontains $false) 'write to the read-only input folder, host admin share, \\tsclient, mapped network drives'
     credentials = New-Probe 3 (($stored + $variables + $files) -eq 0) "Credential Manager entries=$stored; credential-like variable names=$variables; credential files=$files (no values read)"
   }
@@ -88,7 +153,9 @@ try {
   $result.hashVerified = $result.observedSha256 -ceq [string](Get-Prop $run 'snapshotSha256')
   if ($result.hashVerified) {
     $result.probeMode = [string](Get-Prop $run 'probeMode')
-    if ($result.probeMode -ceq 'live') { $result.probes = Invoke-LiveProbes ([string](Get-Prop $run 'hostName')) }
+    if ($result.probeMode -ceq 'live') {
+      $result.probes = Invoke-LiveProbes ([string](Get-Prop $run 'hostName')) ([Net.IPAddress]::Parse($run.probeIPv4)) ([Net.IPAddress]::Parse($run.probeIPv6))
+    }
     elseif ($result.probeMode -ceq 'mock') { $result.probes = Get-MockProbes (Get-Prop $run 'mockProbes') }
     else { throw 'Unknown probe mode.' }
 
@@ -124,6 +191,7 @@ try {
   $message = [string]$_.Exception.Message
   $result.error = $message.Substring(0, [Math]::Min(256, $message.Length))
 } finally {
+  $result.endedAt = [DateTime]::UtcNow.ToString('o')
   $temp = Join-Path $OutputRoot 'result.tmp'
   [IO.File]::WriteAllText($temp, ($result | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding $false))
   Move-Item -LiteralPath $temp -Destination (Join-Path $OutputRoot 'result.json') -Force

@@ -54,6 +54,27 @@ function Get-Sha256Bytes([byte[]]$Bytes) {
   try { ([BitConverter]::ToString($sha.ComputeHash($Bytes)) -replace '-', '').ToLowerInvariant() } finally { $sha.Dispose() }
 }
 function Get-Now { (Get-Date).ToUniversalTime().ToString('o') }
+function Get-RepositoryProvenance {
+  $unknown = @{ commitSha = $null; dirty = $null }
+  $root = [IO.Path]::GetFullPath([IO.Path]::Combine($HarnessRoot, '..', '..'))
+  if (-not (Test-Path -LiteralPath (Join-Path $root '.git'))) { return $unknown }
+  $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (-not $git) { return $unknown }
+  $arguments = @('--no-optional-locks', '--no-replace-objects', '-c', 'core.fsmonitor=false', '-C', $root)
+  $commit = & $git.Source @arguments rev-parse --verify HEAD 2>$null
+  if ($LASTEXITCODE -ne 0 -or $commit -isnot [string] -or $commit -cnotmatch '^(?:[a-f0-9]{40}|[a-f0-9]{64})$') { return $unknown }
+  $status = @(& $git.Source @arguments status --porcelain=v1 --untracked-files=normal 2>$null)
+  if ($LASTEXITCODE -ne 0) { return @{ commitSha = $commit; dirty = $null } }
+  @{ commitSha = $commit; dirty = ($status.Count -gt 0) }
+}
+function ConvertTo-EvidenceTime([object]$Value) {
+  if ($Value -is [DateTime]) { return $Value.ToUniversalTime().ToString('o') }
+  $date = [DateTimeOffset]::MinValue
+  if ($Value -is [string] -and [DateTimeOffset]::TryParseExact($Value, 'o', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$date)) {
+    return $date.UtcDateTime.ToString('o')
+  }
+  return $null
+}
 function Limit-Text([string]$Text, [int]$Max) { if ($Text.Length -gt $Max) { $Text.Substring(0, $Max) } else { $Text } }
 
 function Remove-Staging([string]$Path) {
@@ -98,7 +119,27 @@ function Read-BoundedJson([string]$Path, [int]$Max) {
   [IO.File]::ReadAllText($item.FullName) | ConvertFrom-Json
 }
 
-function Get-LocalHostAllowlistSha256([string]$MachineName) {
+function Read-BoundedFileBytes([IO.FileInfo]$File, [int]$MaxBytes) {
+  $buffer = New-Object byte[] ($MaxBytes + 1)
+  $stream = [IO.File]::Open($File.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+  try {
+    $length = 0
+    while ($length -lt $buffer.Length) {
+      $read = $stream.Read($buffer, $length, $buffer.Length - $length)
+      if ($read -eq 0) { break }
+      $length += $read
+    }
+    if ($length -gt $MaxBytes) { throw 'The local file is oversized.' }
+    $bytes = New-Object byte[] $length
+    [Array]::Copy($buffer, $bytes, $length)
+    return ,$bytes
+  } finally {
+    $stream.Dispose()
+    [Array]::Clear($buffer, 0, $buffer.Length)
+  }
+}
+
+function Get-LocalHostAllowlistHmacSha256([string]$MachineName) {
   $homePath = $env:CODE_CONDUCTOR_HOME
   if (-not $homePath) {
     $profilePath = if ([IO.Path]::DirectorySeparatorChar -eq '\') { $env:USERPROFILE } else { $env:HOME }
@@ -119,19 +160,8 @@ function Get-LocalHostAllowlistSha256([string]$MachineName) {
     if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'The allowlist path cannot traverse a reparse point.' }
   }
 
-  # Bound the actual read and validate and hash the same bytes, not a second read of the path.
-  $buffer = New-Object byte[] ($MaxRecordBytes + 1)
-  $stream = [IO.File]::Open($item.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
-  try {
-    $length = 0
-    while ($length -lt $buffer.Length) {
-      $read = $stream.Read($buffer, $length, $buffer.Length - $length)
-      if ($read -eq 0) { break }
-      $length += $read
-    }
-  } finally { $stream.Dispose() }
-  if ($length -gt $MaxRecordBytes) { throw 'The allowlist is oversized.' }
-  $text = [Text.UTF8Encoding]::new($false, $true).GetString($buffer, 0, $length).TrimStart([char]0xFEFF)
+  $bytes = Read-BoundedFileBytes $item $MaxRecordBytes
+  $text = [Text.UTF8Encoding]::new($false, $true).GetString($bytes).TrimStart([char]0xFEFF)
   if (-not $text.TrimStart().StartsWith('{')) { throw 'The allowlist must be a JSON object.' }
   $local = ConvertFrom-Json -InputObject $text
   $property = $local.PSObject.Properties['allowedHosts']
@@ -141,15 +171,24 @@ function Get-LocalHostAllowlistSha256([string]$MachineName) {
       -not [string]::Equals($property.Value[0], $MachineName, [StringComparison]::Ordinal)) {
     throw 'The allowlist must name this computer exactly once.'
   }
-  $bytes = New-Object byte[] $length
-  [Array]::Copy($buffer, $bytes, $length)
-  Get-Sha256Bytes $bytes
+  $keyFile = Get-Item -LiteralPath (Join-Path $item.DirectoryName 'r3-allowed-hosts.hmac-key') -Force
+  if ($keyFile -isnot [IO.FileInfo] -or ($keyFile.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $keyFile.Length -ne 32) {
+    throw 'The local allowlist key must be a regular 32-byte file.'
+  }
+  $key = Read-BoundedFileBytes $keyFile 32
+  try {
+    if ($key.Length -ne 32) { throw 'The local allowlist key is not 32 bytes.' }
+    $hmac = [Security.Cryptography.HMACSHA256]::new($key)
+    try { ([BitConverter]::ToString($hmac.ComputeHash($bytes)) -replace '-', '').ToLowerInvariant() }
+    finally { $hmac.Dispose() }
+  } finally { [Array]::Clear($key, 0, $key.Length) }
 }
 
 $runId = [guid]::NewGuid().ToString()
 $evidence = [ordered]@{
-  schemaVersion = 2; label = 'SYNTHETIC'; r3ExecutionEnabled = $false; runId = $runId
-  mode = $(if ($DryRun) { 'dry-run' } else { 'real' }); localAllowlistSha256 = $null
+  schemaVersion = 4; label = 'SYNTHETIC'; r3ExecutionEnabled = $false; runId = $runId
+  repository = @{ commitSha = $null; dirty = $null }
+  mode = $(if ($DryRun) { 'dry-run' } else { 'real' }); localAllowlistHmacSha256 = $null
   inputs = [ordered]@{
     approvedSnapshotSha256 = $(if ($ApprovedSnapshotSha256 -cmatch $Sha256Pattern) { $ApprovedSnapshotSha256 } else { $null })
     approvalId = $(if ($ApprovalId -cmatch $ApprovalPattern) { $ApprovalId } else { $null })
@@ -158,8 +197,10 @@ $evidence = [ordered]@{
   config = [ordered]@{ loaded = $false; sha256 = $null }
   backend = $null
   sandbox = [ordered]@{ templateSha256 = $null; runnerSha256 = $null; renderedSha256 = $null }
+  hostNetwork = [ordered]@{ evidence = 'not-run'; samples = 0; outboundSeen = $null }
   guest = [ordered]@{
     resultImported = $false; hashVerified = $null; observedSha256 = $null
+    startedAt = $null; endedAt = $null
     probes = [ordered]@{
       evidence = 'not-run'
       network = [ordered]@{ attempted = 0; blocked = $null; detail = 'not run' }
@@ -167,7 +208,7 @@ $evidence = [ordered]@{
       credentials = [ordered]@{ attempted = 0; blocked = $null; detail = 'not run' }
     }
   }
-  approval = [ordered]@{ kind = $null; matched = $false; consumed = $false; authenticated = $false; bindingSha256 = $null; approver = $null; grantId = $null }
+  approval = [ordered]@{ kind = $null; matched = $false; consumed = $false; authenticated = $false; bindingSha256 = $null; approver = $null; grantId = $null; nodeSha256 = $null; brokerSha256 = $null }
   snapshot = [ordered]@{ observedSha256 = $null; verifiedBeforeImport = $false; stagedCopySha256 = $null }
   isolation = [ordered]@{
     evidence = 'not-checked'
@@ -185,6 +226,7 @@ $evidence = [ordered]@{
 }
 
 $evidenceDir = Join-Path $HarnessRoot 'state/evidence'
+$script:renderedSandboxBytes = $null
 $staging = $null
 $guest = @{ process = $null; vmName = $null; mountedDisk = $null; outputStream = $null; sandbox = $false }
 
@@ -380,6 +422,47 @@ function Invoke-RealGuest([object]$Config, [string]$StagedSnapshot) {
   if ($exitCode -ne 0) { Stop-Run 'stopped' 'workload-failed' "Synthetic workload exit code was $exitCode." }
 }
 
+function Start-HostNetworkObservation([int]$SandboxPid, [DateTime]$Deadline) {
+  try {
+    Start-Job -ArgumentList $SandboxPid, $Deadline -ScriptBlock {
+      param($rootPid, $deadline)
+      $ErrorActionPreference = 'Stop'
+      while ([DateTime]::UtcNow -lt $deadline) {
+        $processes = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId,ParentProcessId,Name)
+        $pids = [Collections.Generic.HashSet[int]]::new()
+        foreach ($process in $processes) {
+          if ($process.ProcessId -eq $rootPid -or $process.Name -like 'WindowsSandbox*') { $null = $pids.Add([int]$process.ProcessId) }
+        }
+        if ($pids.Count -gt 0) {
+          do {
+            $count = $pids.Count
+            foreach ($process in $processes) {
+              if ($pids.Contains([int]$process.ParentProcessId)) { $null = $pids.Add([int]$process.ProcessId) }
+            }
+          } while ($pids.Count -gt $count)
+          # SynSent indicates an outbound TCP handshake; sockets in other states do not establish direction.
+          [bool](@(Get-NetTCPConnection | Where-Object { $_.State -eq 'SynSent' -and $pids.Contains([int]$_.OwningProcess) }).Count)
+        }
+        Start-Sleep -Milliseconds 500
+      }
+    } -ErrorAction Stop
+  } catch { $null }
+}
+
+function Complete-HostNetworkObservation([object]$Job) {
+  if ($null -eq $Job) { return }
+  try {
+    $samples = @(Receive-Job -Job $Job -ErrorAction SilentlyContinue | Where-Object { $_ -is [bool] })
+    if ($samples.Count -gt 0) {
+      $evidence.hostNetwork.evidence = 'host-observed'
+      $evidence.hostNetwork.samples = $samples.Count
+      $evidence.hostNetwork.outboundSeen = $samples -contains $true
+    }
+  } finally {
+    Remove-Job -Job $Job -Force -ErrorAction SilentlyContinue
+  }
+}
+
 function Invoke-SandboxGuest([object]$Config, [string]$StagedSnapshot) {
   $inDir = Join-Path $staging 'in'
   $outDir = Join-Path $staging 'out'
@@ -397,6 +480,17 @@ function Invoke-SandboxGuest([object]$Config, [string]$StagedSnapshot) {
     probeMode = $(if ($DryRun) { 'mock' } else { 'live' })
     mockProbes = $(if ($DryRun) { Get-Prop (Get-Prop $Config 'dryRun') 'mockProbes' } else { $null })
   }
+  if (-not $DryRun) {
+    $ipv4 = $null; $ipv6 = $null
+    if (-not [Net.IPAddress]::TryParse($env:R3_CANARY_EGRESS_IPV4, [ref]$ipv4) -or
+        $ipv4.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork -or
+        -not [Net.IPAddress]::TryParse($env:R3_CANARY_EGRESS_IPV6, [ref]$ipv6) -or
+        $ipv6.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetworkV6) {
+      Stop-Run 'refused' 'config' 'Real Sandbox probes require owner-authorized IPv4 and IPv6 TCP test addresses.'
+    }
+    $run.probeIPv4 = $ipv4.ToString()
+    $run.probeIPv6 = $ipv6.ToString()
+  }
   [IO.File]::WriteAllText((Join-Path $inDir 'r3-run.json'), ($run | ConvertTo-Json -Depth 4))
   $outputPath = Join-Path $outDir 'output.bin'
   $resultPath = Join-Path $outDir 'result.json'
@@ -405,12 +499,14 @@ function Invoke-SandboxGuest([object]$Config, [string]$StagedSnapshot) {
   $template = [IO.File]::ReadAllText((Join-Path $HarnessRoot 'r3-sandbox.wsb.template'))
   $rendered = $template.Replace('__R3_INPUT__', [Security.SecurityElement]::Escape($inDir)).Replace('__R3_OUTPUT__', [Security.SecurityElement]::Escape($outDir))
   $wsbPath = Join-Path $staging 'r3-sandbox.wsb'
-  [IO.File]::WriteAllText($wsbPath, $rendered, (New-Object Text.UTF8Encoding $false))
+  $script:renderedSandboxBytes = [Text.Encoding]::UTF8.GetBytes($rendered)
+  [IO.File]::WriteAllBytes($wsbPath, $script:renderedSandboxBytes)
   $evidence.sandbox.renderedSha256 = Get-Sha256File $wsbPath
   Set-Isolation (& (Join-Path $HarnessRoot 'Test-R3GuestIsolation.ps1') -SandboxConfigPath $wsbPath -ExpectedInputFolder $inDir -ExpectedOutputFolder $outDir -DryRun:$DryRun)
 
   $stream = New-Object IO.FileStream($outputPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete), 4096, [IO.FileOptions]::Asynchronous)
   $guest.outputStream = $stream
+  $observation = $null
   $evidence.cleanup.guestDisposed = $false
   $evidence.cleanup.descendantsStopped = $false
   if ($DryRun) {
@@ -432,13 +528,16 @@ function Invoke-SandboxGuest([object]$Config, [string]$StagedSnapshot) {
     # The timeout starts after the owner answers, so prompt time is never taken from it.
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     $guest.sandbox = $true
-    $null = Start-Process -FilePath $exe -ArgumentList ('"' + $wsbPath + '"')
+    $sandboxProcess = Start-Process -FilePath $exe -ArgumentList ('"' + $wsbPath + '"') -PassThru
+    $observation = Start-HostNetworkObservation $sandboxProcess.Id $deadline
     $graceUntil = [DateTime]::UtcNow.AddSeconds(60)
     # Script functions are not visible inside a closure, so the process query is inlined.
     $exitedCheck = { (Test-Path -LiteralPath $resultPath) -or ([DateTime]::UtcNow -ge $graceUntil -and -not @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'WindowsSandbox*' }).Count) }.GetNewClosure()
   }
-  Wait-GuestOutput $stream $exitedCheck $deadline 250 -Tail
-  Stop-Guest
+  try { Wait-GuestOutput $stream $exitedCheck $deadline 250 -Tail }
+  finally {
+    try { Stop-Guest } finally { Complete-HostNetworkObservation $observation }
+  }
   Import-GuestResult $resultPath
 }
 
@@ -447,6 +546,11 @@ function Import-GuestResult([string]$Path) {
   try { $result = Read-BoundedJson $Path $MaxRecordBytes } catch { Stop-Run 'stopped' 'isolation' 'The guest result could not be read; the run is void.' }
   if ((Get-Prop $result 'runId') -cne $runId -or (Get-Prop $result 'label') -cne 'SYNTHETIC') { Stop-Run 'stopped' 'isolation' 'The guest result does not belong to this SYNTHETIC run; the run is void.' }
   $evidence.guest.resultImported = $true
+  $evidence.guest.startedAt = ConvertTo-EvidenceTime (Get-Prop $result 'startedAt')
+  $evidence.guest.endedAt = ConvertTo-EvidenceTime (Get-Prop $result 'endedAt')
+  if (-not $evidence.guest.startedAt -or -not $evidence.guest.endedAt -or $evidence.guest.startedAt -cgt $evidence.guest.endedAt) {
+    Stop-Run 'stopped' 'isolation' 'The guest timing record is missing or invalid; the run is void.'
+  }
   $observed = [string](Get-Prop $result 'observedSha256')
   $evidence.guest.observedSha256 = $(if ($observed -cmatch $Sha256Pattern) { $observed } else { $null })
   $evidence.guest.hashVerified = ((Get-Prop $result 'hashVerified') -eq $true) -and ($observed -ceq $ApprovedSnapshotSha256)
@@ -506,18 +610,64 @@ function Get-BindingSha256([object]$Binding) {
 
 function Get-ApprovalBroker {
   $node = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-  $cli = [IO.Path]::GetFullPath([IO.Path]::Combine($HarnessRoot, '..', '..', 'packages', 'cli', 'dist', 'index.js'))
-  if (-not $node -or -not (Test-Path -LiteralPath $cli -PathType Leaf)) { return $null }
-  @{ node = $node.Source; cli = $cli }
+  $cli = [IO.Path]::GetFullPath([IO.Path]::Combine($HarnessRoot, '..', '..', 'packages', 'cli', 'dist', 'r3-broker.mjs'))
+  if (-not $node -or -not [IO.Path]::IsPathRooted($node.Source) -or -not (Test-Path -LiteralPath $cli -PathType Leaf)) { return $null }
+  $nodePath = [IO.Path]::GetFullPath($node.Source)
+  $nodePin = $env:R3_CANARY_NODE_SHA256
+  $brokerPin = Get-Prop (Get-Prop $config 'realMode') 'brokerBundleSha256'
+  try {
+    $evidence.approval.nodeSha256 = Get-Sha256File $nodePath
+    $evidence.approval.brokerSha256 = Get-Sha256File $cli
+  } catch {
+    Stop-Run 'refused' 'approval' 'Could not hash the approval broker or its Node executable.'
+  }
+  if ($nodePin -cnotmatch $Sha256Pattern -or $evidence.approval.nodeSha256 -cne $nodePin) {
+    Stop-Run 'refused' 'approval' 'The Node executable does not match the owner-reviewed SHA-256 pin.'
+  }
+  if ($brokerPin -cnotmatch $Sha256Pattern -or $evidence.approval.brokerSha256 -cne $brokerPin) {
+    Stop-Run 'refused' 'approval' 'The approval broker bundle does not match the tracked SHA-256 pin.'
+  }
+  @{ node = $nodePath; cli = $cli }
 }
 
-# Runs the broker with this terminal as its stdin and stderr (the owner's prompt) and captures only
-# its stdout, one JSON line. Nothing secret is passed: every argument is part of the shown binding.
-function Invoke-OwnerApprovalBroker([string]$Id, [object]$Binding) {
-  $broker = Get-ApprovalBroker
-  if (-not $broker) { return @{ exitCode = -1; stdout = '' } }
-  $out = & $broker.node $broker.cli 'r3-approve' '--request-id' $Id '--snapshot' $Binding.snapshotSha256 '--operation' $Binding.operation '--timeout' ([string]$Binding.timeoutSeconds) '--max-output' ([string]$Binding.maxOutputBytes) '--runner-profile' $Binding.runnerProfileSha256
-  @{ exitCode = $LASTEXITCODE; stdout = (@($out) -join "`n") }
+function Get-BrokerResponseMac([byte[]]$Key, [string]$Nonce, [string]$Payload) {
+  $hmac = [Security.Cryptography.HMACSHA256]::new($Key)
+  try {
+    $bytes = [Text.Encoding]::UTF8.GetBytes("r3-broker-response-v1|$Nonce|$Payload")
+    [BitConverter]::ToString($hmac.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()
+  } finally { $hmac.Dispose() }
+}
+
+# Keep stdin and stderr on the owner's terminal. The one-use key is not a command argument.
+function Invoke-OwnerApprovalBroker([object]$Broker, [string]$Id, [object]$Binding, [byte[]]$Key, [string]$Nonce) {
+  $previous = @{}
+  foreach ($name in 'R3_BROKER_KEY', 'R3_BROKER_NONCE', 'NODE_OPTIONS', 'NODE_PATH', 'NODE_V8_COVERAGE', 'NODE_COMPILE_CACHE') {
+    $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+  }
+  try {
+    foreach ($name in $previous.Keys) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
+    $env:R3_BROKER_KEY = [BitConverter]::ToString($Key).Replace('-', '').ToLowerInvariant()
+    $env:R3_BROKER_NONCE = $Nonce
+    $out = & $Broker.node $Broker.cli '--request-id' $Id '--snapshot' $Binding.snapshotSha256 '--operation' $Binding.operation '--timeout' ([string]$Binding.timeoutSeconds) '--max-output' ([string]$Binding.maxOutputBytes) '--runner-profile' $Binding.runnerProfileSha256
+    @{ exitCode = $LASTEXITCODE; stdout = (@($out) -join "`n") }
+  } finally {
+    foreach ($name in $previous.Keys) { [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process') }
+  }
+}
+
+function Read-BrokerResponse([string]$Stdout, [byte[]]$Key, [string]$Nonce) {
+  if (-not $Stdout -or $Stdout.Length -gt $MaxBrokerOutputBytes) { return $null }
+  try { $envelope = ConvertFrom-Json -InputObject $Stdout } catch { return $null }
+  $payload = Get-Prop $envelope 'payload'
+  $mac = Get-Prop $envelope 'mac'
+  if ($payload -isnot [string] -or $mac -isnot [string] -or $mac.Length -ne 64 -or $mac -cnotmatch $Sha256Pattern) { return $null }
+  $expected = Get-BrokerResponseMac $Key $Nonce $payload
+  $difference = 0
+  for ($i = 0; $i -lt $expected.Length; $i++) {
+    $difference = $difference -bor ([int]$expected[$i] -bxor [int]$mac[$i])
+  }
+  if ($difference -ne 0) { return $null }
+  try { ConvertFrom-Json -InputObject $payload } catch { return $null }
 }
 
 function Initialize-OwnerApprovalLedger([string]$Ledger) {
@@ -540,7 +690,9 @@ function Assert-OwnerApprovalPreflight([string]$Ledger, [string]$Id) {
   foreach ($suffix in '.consumed.json', '.owner-approval.json') {
     if (Test-Path -LiteralPath (Join-Path $Ledger "$Id$suffix")) { Stop-Run 'refused' 'approval' 'This approval id has already been used; a retry needs a fresh owner approval.' }
   }
-  if (-not (Get-ApprovalBroker)) { Stop-Run 'refused' 'approval' 'The owner approval broker (node and packages/cli/dist) is not available; nothing was launched.' }
+  $broker = Get-ApprovalBroker
+  if (-not $broker) { Stop-Run 'refused' 'approval' 'The owner approval broker (Node and the built broker bundle) is not available; nothing was launched.' }
+  $broker
 }
 
 function Test-OwnerApprovalResponse([object]$Response, [string]$Id, [object]$Binding) {
@@ -569,7 +721,7 @@ function Test-OwnerApprovalResponse([object]$Response, [string]$Id, [object]$Bin
 # Called immediately before the guest starts. Reserves the id first, so a refused, failed or
 # ambiguous attempt still spends it: a retry always needs a fresh owner approval.
 function Use-OwnerApproval([string]$Ledger, [string]$Id, [object]$Binding) {
-  Assert-OwnerApprovalPreflight $Ledger $Id
+  $broker = Assert-OwnerApprovalPreflight $Ledger $Id
   $reservation = Join-Path $Ledger "$Id.owner-approval.json"
   try { $stream = [IO.File]::Open($reservation, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None) }
   catch {
@@ -582,24 +734,30 @@ function Use-OwnerApproval([string]$Ledger, [string]$Id, [object]$Binding) {
   $record = [ordered]@{ requestId = $Id; bindingSha256 = (Get-BindingSha256 $Binding); reservedAt = (Get-Now); response = $null; accepted = $false; reason = $null }
   $response = $null
   $reason = 'The owner approval broker failed; nothing was approved.'
+  $key = [byte[]]::new(32)
+  $nonceBytes = [byte[]]::new(32)
   try {
-    $answer = Invoke-OwnerApprovalBroker $Id $Binding
-    if ($answer.stdout.Length -gt 0 -and $answer.stdout.Length -le $MaxBrokerOutputBytes) {
-      try { $response = $answer.stdout | ConvertFrom-Json } catch { $response = $null }
-    }
+    $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($key); $rng.GetBytes($nonceBytes) } finally { $rng.Dispose() }
+    $nonce = [BitConverter]::ToString($nonceBytes).Replace('-', '').ToLowerInvariant()
+    $answer = Invoke-OwnerApprovalBroker $broker $Id $Binding $key $nonce
+    $response = Read-BrokerResponse $answer.stdout $key $nonce
     $record.response = $response
-    $reason = $(if ($null -eq $response) { 'The owner approval broker gave no approval.' } else { Test-OwnerApprovalResponse $response $Id $Binding })
+    $reason = $(if ($null -eq $response) { 'The owner approval broker gave no authenticated answer.' } else { Test-OwnerApprovalResponse $response $Id $Binding })
     if (-not $reason -and $answer.exitCode -ne 0) { $reason = 'The owner approval broker gave no approval.' }
     $record.accepted = -not $reason
     $record.reason = $reason
   } finally {
-    $bytes = [Text.Encoding]::UTF8.GetBytes(($record | ConvertTo-Json -Depth 6))
-    $stream.Write($bytes, 0, $bytes.Length)
-    $stream.Dispose()
+    [Array]::Clear($key, 0, $key.Length)
+    try {
+      $bytes = [Text.Encoding]::UTF8.GetBytes(($record | ConvertTo-Json -Depth 6))
+      $stream.Write($bytes, 0, $bytes.Length)
+    } finally { $stream.Dispose() }
   }
   if ($reason) { Stop-Run 'refused' 'approval' "$reason Nothing was launched." }
   $evidence.approval.matched = $true
   $evidence.approval.consumed = $true
+  $evidence.approval.authenticated = $true
   $evidence.approval.bindingSha256 = $record.bindingSha256
   $evidence.approval.approver = 'interactive-terminal'
   $evidence.approval.grantId = [string](Get-Prop $response 'approvalId')
@@ -617,6 +775,7 @@ function Set-Isolation([object]$Result) {
 }
 
 try {
+  $evidence.repository = Get-RepositoryProvenance
   if ($ApprovedSnapshotSha256 -cnotmatch $Sha256Pattern) { Stop-Run 'refused' 'invalid-input' 'Approved snapshot digest must be 64 lowercase hex characters.' }
   if ($ApprovalId -cnotmatch $ApprovalPattern) { Stop-Run 'refused' 'invalid-input' 'Approval id must be a lowercase UUID v4.' }
   if ($TimeoutSeconds -lt 1 -or $TimeoutSeconds -gt 600) { Stop-Run 'refused' 'invalid-input' 'Timeout must be 1 to 600 seconds.' }
@@ -650,8 +809,8 @@ try {
   }
 
   if (-not $DryRun) {
-    try { $evidence.localAllowlistSha256 = Get-LocalHostAllowlistSha256 ([Environment]::MachineName) }
-    catch { Stop-Run 'refused' 'host-not-allowed' 'The owner-local allowlist is missing, invalid, or does not name this computer exactly; real mode refuses.' }
+    try { $evidence.localAllowlistHmacSha256 = Get-LocalHostAllowlistHmacSha256 ([Environment]::MachineName) }
+    catch { Stop-Run 'refused' 'host-not-allowed' 'The owner-local allowlist or its key is missing or invalid, or the allowlist does not name this computer exactly; real mode refuses.' }
     if (-not ($PSVersionTable.PSEdition -eq 'Desktop' -or $IsWindows)) { Stop-Run 'refused' 'backend' 'Real mode requires Windows Hyper-V.' }
   }
 
@@ -661,7 +820,7 @@ try {
     $evidence.approval.kind = 'owner-interactive'
     $grantBinding = New-GrantBinding $ApprovedSnapshotSha256 $TimeoutSeconds $MaxOutputBytes (Get-RunnerProfileSha256 $backend (Get-Prop $config 'realMode'))
     Initialize-OwnerApprovalLedger $ledger
-    Assert-OwnerApprovalPreflight $ledger $ApprovalId
+    $null = Assert-OwnerApprovalPreflight $ledger $ApprovalId
   } else {
   $evidence.approval.kind = 'dry-run-ledger'
   if (Test-Path -LiteralPath $consumedPath) { Stop-Run 'refused' 'approval' 'Approval has already been consumed.' }
@@ -742,8 +901,17 @@ try {
   if ($staging) { Remove-Staging $staging }
   $evidence.endedAt = Get-Now
   $null = New-Item -ItemType Directory -Force -Path $evidenceDir
+  $files = [ordered]@{}
+  if ($null -ne $script:renderedSandboxBytes) {
+    $renderedPath = Join-Path $evidenceDir "$runId.wsb"
+    [IO.File]::WriteAllBytes($renderedPath, $script:renderedSandboxBytes)
+    $files["$runId.wsb"] = Get-Sha256File $renderedPath
+  }
   $evidencePath = Join-Path $evidenceDir "$runId.json"
   [IO.File]::WriteAllText($evidencePath, ($evidence | ConvertTo-Json -Depth 8), (New-Object Text.UTF8Encoding $false))
+  $files["$runId.json"] = Get-Sha256File $evidencePath
+  $manifest = @{ schemaVersion = 1; runId = $runId; files = $files }
+  [IO.File]::WriteAllText((Join-Path $evidenceDir "$runId.manifest.json"), ($manifest | ConvertTo-Json -Depth 4))
 }
 
 [pscustomobject]@{ status = $evidence.outcome.status; stopReason = $evidence.outcome.stopReason; evidencePath = $evidencePath }

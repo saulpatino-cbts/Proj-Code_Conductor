@@ -1,0 +1,81 @@
+# R3 synthetic evidence reference
+
+The independent isolation review used commit
+`af401da6096531dac96a6f731defcafdef32f79c`. The expected SHA-256 values for
+that revision are:
+
+| File in `tests/r3-harness` | SHA-256 |
+|---|---|
+| `r3-harness.config.json` | `7e5c66fc0efa5450b390757939456235b590fe2fa0579e632be936a11dad4d74` |
+| `r3-sandbox.wsb.template` | `8b23be1476faca9adaad303ec340d7e746df748b6ba3e86a8b72997a9f47d85c` |
+
+These are historical hashes, not pins for future revisions. Compare
+`config.sha256` and `sandbox.templateSha256` against the evidence's reviewed
+commit. Treat absent Git provenance or a dirty tree as insufficient to
+attribute execution to a clean revision. Guest timestamps are from the
+guest clock, not a separately verified clock source.
+
+The harness retains the rendered Windows Sandbox configuration as
+`state/evidence/<runId>.wsb` beside `<runId>.json`. Its bytes must match
+`sandbox.renderedSha256`. Do not launch the retained configuration or
+publish it: it contains local mapped-folder paths. This evidence does not
+enable R3 or R4 execution.
+
+`<runId>.manifest.json` lists SHA-256 digests of the evidence JSON and, when
+present, the retained `.wsb`. Verify each listed file before review. The
+manifest is not signed and cannot protect against someone who replaces it
+alongside the files. It does not include itself or the owner-local allowlist.
+
+The host gate records `localAllowlistHmacSha256`, keyed with the owner's
+random 32-byte `r3-allowed-hosts.hmac-key` beside the private allowlist. Keep
+the key out of Git and out of evidence bundles. Only a reviewer with the key
+and exact allowlist bytes can recompute that value.
+
+The owner supplies `R3_CANARY_EGRESS_IPV4` and `R3_CANARY_EGRESS_IPV6` as
+literal addresses of TCP test endpoints they are authorized to probe on
+ports 80, 443, 22, 445 and 3389 (IPv4) and 443 (IPv6). Never use arbitrary
+third-party TCP targets. The guest also sends one UDP DNS query to the public
+resolver `1.1.1.1` and checks whether HTTP proxy variables are present,
+without recording their values. Lack of a response is not proof of isolation
+if the corresponding test endpoint was unavailable. `guest.probes.network.detail`
+records a code for each check, without endpoints or proxy values. No active
+non-loopback adapter and the socket errors `NetworkUnreachable`,
+`HostUnreachable` and `AddressFamilyNotSupported` count as blocked. A completed
+connection, TCP refusal or UDP reset shows reachability. A timeout without
+affirmative no-route evidence, or any other error, is inconclusive and voids
+the run. Proxy absence passes the proxy check only.
+
+Host-side polling records `host-observed` only when it obtained a TCP
+sample of the sandbox process tree; `not-run` means no successful samples.
+This observer cannot see guest traffic: guest NAT goes through the Hyper-V
+virtual switch, not the sampled sandbox process sockets. It is informational
+only, regardless of the result, and is never evidence of isolation.
+
+Schema v4 records `approval.nodeSha256` and `approval.brokerSha256`. Before
+calling the broker, the harness checks the resolved absolute Node executable
+against the owner-reviewed `R3_CANARY_NODE_SHA256` and the absolute
+`packages/cli/dist/r3-broker.mjs` bundle against `realMode.brokerBundleSha256`
+in the tracked config. A mismatch refuses with `stopReason: approval`.
+The standard build uses the locked esbuild version to bundle the approval
+command and all its JavaScript dependencies into one file. It rejects outputs
+that split code or retain imports other than Node builtins. The harness does
+not invoke `dist/index.js`, load workspace package code at runtime, or bind
+the whole dependency tree just to verify the broker. When the broker changes,
+rebuild with `npm run build:r3-broker` and independently review the replacement
+bundle digest before updating the tracked pin. The
+owner must obtain the Node digest independently; hashing the same executable
+and accepting that value as the pin does not establish provenance.
+
+The broker authenticates the exact response JSON (including the binding
+digest and grant claims) with HMAC-SHA-256 and a fresh per-attempt key and
+nonce. The harness verifies the MAC before trusting the response, and sets
+`approval.authenticated: true` only after both pins and the approval checks
+pass. The key is passed in the process environment and is not recorded.
+This rejects unsigned, modified and replayed responses; it is not a
+third-party signature or attestation of human presence.
+
+An agent running as the same OS user can still drive the interactive prompt,
+change the trusted pins or their artifacts, or
+access this process's secrets. A separate OS principal or OS/hardware-mediated
+user-presence check (for example Windows Hello) remains a blocker for R3
+enablement. The synthetic harness does not enable R3 or R4 execution.
