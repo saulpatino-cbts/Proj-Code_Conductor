@@ -148,7 +148,7 @@
       "properties": {
         "status": { "enum": ["completed", "stopped", "refused", "error"] },
         "stopReason": { "enum": ["none", "invalid-input", "config", "host-not-allowed", "approval", "hash-mismatch", "isolation", "timeout", "output-cap", "workload-failed", "backend", "internal"] },
-        "message": { "type": "string", "maxLength": 1024 },
+        "message": { "type": "string", "maxLength": 1024, "description": "Run outcome. If staging cleanup exhausts its retries, this includes the cleanup exception type, not the exception message or path." },
         "exitCode": { "type": ["integer", "null"] }
       }
     },

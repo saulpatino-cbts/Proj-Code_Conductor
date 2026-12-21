@@ -56,6 +56,31 @@ function Get-Sha256Bytes([byte[]]$Bytes) {
 function Get-Now { (Get-Date).ToUniversalTime().ToString('o') }
 function Limit-Text([string]$Text, [int]$Max) { if ($Text.Length -gt $Max) { $Text.Substring(0, $Max) } else { $Text } }
 
+function Remove-Staging([string]$Path) {
+  $delay = 250
+  for ($attempt = 1; $attempt -le 10; $attempt++) {
+    try {
+      if (Test-Path -LiteralPath $Path -ErrorAction Stop) {
+        Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop
+      }
+      if (-not (Test-Path -LiteralPath $Path -ErrorAction Stop)) {
+        $evidence.cleanup.stagingRemoved = $true
+        return
+      }
+      throw [IO.IOException]::new('Staging still exists after removal.')
+    } catch {
+      $errorType = $_.Exception.GetBaseException().GetType().Name
+    }
+    if ($attempt -lt 10) {
+      Start-Sleep -Milliseconds $delay
+      $delay = [Math]::Min(2000, $delay * 2)
+    }
+  }
+  $evidence.cleanup.stagingRemoved = $false
+  $diagnostic = " Staging cleanup failed after 10 attempts: $errorType."
+  $evidence.outcome.message = (Limit-Text $evidence.outcome.message (1024 - $diagnostic.Length)) + $diagnostic
+}
+
 $script:StopInfo = $null
 function Stop-Run([string]$Status, [string]$Reason, [string]$Message) {
   $script:StopInfo = @{ status = $Status; reason = $Reason; message = $Message }
@@ -495,6 +520,22 @@ function Invoke-OwnerApprovalBroker([string]$Id, [object]$Binding) {
   @{ exitCode = $LASTEXITCODE; stdout = (@($out) -join "`n") }
 }
 
+function Initialize-OwnerApprovalLedger([string]$Ledger) {
+  try {
+    for ($dir = [IO.DirectoryInfo]::new($Ledger); $null -ne $dir; $dir = $dir.Parent) {
+      try { $item = Get-Item -LiteralPath $dir.FullName -Force }
+      catch [System.Management.Automation.ItemNotFoundException] { continue }
+      if ($item -isnot [IO.DirectoryInfo] -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw [IO.IOException]::new('The approval ledger must be a directory without reparse points.')
+      }
+    }
+    $null = New-Item -ItemType Directory -Force -Path $Ledger
+  } catch {
+    $type = $_.Exception.GetBaseException().GetType().Name
+    Stop-Run 'refused' 'approval' "Could not initialize the approval ledger: $type."
+  }
+}
+
 function Assert-OwnerApprovalPreflight([string]$Ledger, [string]$Id) {
   foreach ($suffix in '.consumed.json', '.owner-approval.json') {
     if (Test-Path -LiteralPath (Join-Path $Ledger "$Id$suffix")) { Stop-Run 'refused' 'approval' 'This approval id has already been used; a retry needs a fresh owner approval.' }
@@ -531,7 +572,13 @@ function Use-OwnerApproval([string]$Ledger, [string]$Id, [object]$Binding) {
   Assert-OwnerApprovalPreflight $Ledger $Id
   $reservation = Join-Path $Ledger "$Id.owner-approval.json"
   try { $stream = [IO.File]::Open($reservation, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None) }
-  catch { Stop-Run 'refused' 'approval' 'This approval id was claimed by another run; a retry needs a fresh owner approval.' }
+  catch {
+    $cause = $_.Exception.GetBaseException()
+    if ($cause -is [IO.IOException] -and $cause.HResult -eq 0x80070050) {
+      Stop-Run 'refused' 'approval' 'This approval id was claimed by another run; a retry needs a fresh owner approval.'
+    }
+    Stop-Run 'refused' 'approval' "Could not reserve the approval id: $($cause.GetType().Name)."
+  }
   $record = [ordered]@{ requestId = $Id; bindingSha256 = (Get-BindingSha256 $Binding); reservedAt = (Get-Now); response = $null; accepted = $false; reason = $null }
   $response = $null
   $reason = 'The owner approval broker failed; nothing was approved.'
@@ -613,6 +660,7 @@ try {
   if (-not $DryRun) {
     $evidence.approval.kind = 'owner-interactive'
     $grantBinding = New-GrantBinding $ApprovedSnapshotSha256 $TimeoutSeconds $MaxOutputBytes (Get-RunnerProfileSha256 $backend (Get-Prop $config 'realMode'))
+    Initialize-OwnerApprovalLedger $ledger
     Assert-OwnerApprovalPreflight $ledger $ApprovalId
   } else {
   $evidence.approval.kind = 'dry-run-ledger'
@@ -691,10 +739,7 @@ try {
   }
 } finally {
   try { Stop-Guest } catch { $evidence.cleanup.guestDisposed = $false }
-  if ($staging -and (Test-Path -LiteralPath $staging)) {
-    try { Remove-Item -LiteralPath $staging -Recurse -Force } catch { }
-    $evidence.cleanup.stagingRemoved = -not (Test-Path -LiteralPath $staging)
-  }
+  if ($staging) { Remove-Staging $staging }
   $evidence.endedAt = Get-Now
   $null = New-Item -ItemType Directory -Force -Path $evidenceDir
   $evidencePath = Join-Path $evidenceDir "$runId.json"
