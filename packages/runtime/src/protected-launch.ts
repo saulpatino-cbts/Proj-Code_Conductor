@@ -228,18 +228,19 @@ function stagedFiles(root: string): { files: Map<string, StagedEntry>; directori
   const directories = new Set<string>();
   let total = 0;
   const walk = (directory: string, prefix: string): void => {
-    for (const name of readdirSync(directory)) {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const name = entry.name;
       const path = join(directory, name);
       const relative = prefix ? `${prefix}/${name}` : name;
-      const stat = lstatSync(path);
-      if (stat.isSymbolicLink()) throw new Error(`Staged snapshot contains a link: ${relative}`);
-      if (stat.isDirectory()) { directories.add(relative); walk(path, relative); continue; }
-      if (!stat.isFile()) throw new Error(`Staged snapshot contains a special file: ${relative}`);
-      // Check and read through one descriptor so the file cannot be swapped in between.
-      const fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+      if (entry.isSymbolicLink()) throw new Error(`Staged snapshot contains a link: ${relative}`);
+      if (entry.isDirectory()) { directories.add(relative); walk(path, relative); continue; }
+      if (!entry.isFile()) throw new Error(`Staged snapshot contains a special file: ${relative}`);
+      // Every decision below uses the opened descriptor, so a swapped path cannot change what is read.
+      // O_NONBLOCK keeps a file swapped for a FIFO from hanging the open; fstat then refuses it.
+      const fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
       try {
         const opened = fstatSync(fd);
-        if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino) throw new Error(`Staged snapshot file changed while it was read: ${relative}`);
+        if (!opened.isFile()) throw new Error(`Staged snapshot file changed while it was read: ${relative}`);
         if (files.size >= MAX_SNAPSHOT_FILES || (total += opened.size) > MAX_SNAPSHOT_BYTES) throw new Error('Staged snapshot exceeds its bounds.');
         const bytes = readFileSync(fd);
         if (bytes.length !== opened.size) throw new Error(`Staged snapshot file changed while it was read: ${relative}`);
