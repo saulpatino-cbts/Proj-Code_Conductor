@@ -307,6 +307,11 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   recheck before and after atomic consumption) exists but is not wired to
   `ccon run`, and no isolated backend qualified on the evaluated host; its
   tests use mocked backends only ([details](HANDOFFS.md#protected-launch-boundary-fail-closed)).
+- The [standalone synthetic harness](../tests/r3-harness/README.md) permits one
+  owner-run Windows Sandbox canary on a host named only in an owner-local
+  allowlist. The tracked list is empty, and evidence omits the hostname.
+  Remove the local allowlist after the canary (roadmap step 2.7). This does not
+  enable R3 or R4 execution; real isolation has not yet been verified.
 
 ## Incremental knowledge parsing follow-up
 

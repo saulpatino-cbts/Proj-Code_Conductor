@@ -5,7 +5,7 @@
   "description": "One record per harness invocation. SYNTHETIC only; never evidence that R3 execution is enabled.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "label", "r3ExecutionEnabled", "runId", "mode", "host", "inputs", "config", "backend", "sandbox", "guest", "approval", "snapshot", "isolation", "workload", "limits", "outcome", "output", "cleanup", "startedAt", "endedAt"],
+  "required": ["schemaVersion", "label", "r3ExecutionEnabled", "runId", "mode", "localAllowlistSha256", "inputs", "config", "backend", "sandbox", "guest", "approval", "snapshot", "isolation", "workload", "limits", "outcome", "output", "cleanup", "startedAt", "endedAt"],
   "definitions": {
     "sha256OrNull": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
     "probe": {
@@ -29,12 +29,12 @@
     }
   },
   "properties": {
-    "schemaVersion": { "const": 1 },
+    "schemaVersion": { "const": 2 },
     "label": { "const": "SYNTHETIC" },
     "r3ExecutionEnabled": { "const": false },
     "runId": { "type": "string", "pattern": "^[a-f0-9-]{36}$" },
     "mode": { "enum": ["dry-run", "real"] },
-    "host": { "type": "string", "maxLength": 256 },
+    "localAllowlistSha256": { "$ref": "#/definitions/sha256OrNull", "description": "SHA-256 of the exact owner-local allowlist bytes that passed the host gate, or null if it did not pass or was not checked. The hostname is not recorded." },
     "inputs": {
       "type": "object",
       "additionalProperties": false,

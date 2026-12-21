@@ -6,8 +6,8 @@
 
 .DESCRIPTION
   Inputs are exactly the approved snapshot SHA-256, the approval id, a timeout and an output cap.
-  Everything else (allowed hosts, workload bounds, paths, the pinned guest image) comes from
-  r3-harness.config.json next to this script; a missing or invalid config refuses.
+  Workload bounds, state paths and guest pins come from r3-harness.config.json next to this script.
+  Real mode requires a separate owner-local host allowlist under Code Conductor home.
 
   Order: validate inputs -> load config -> (real mode) refuse unless this host is listed ->
   read the one-use approval record -> hash the stored snapshot and refuse on mismatch ->
@@ -73,10 +73,58 @@ function Read-BoundedJson([string]$Path, [int]$Max) {
   [IO.File]::ReadAllText($item.FullName) | ConvertFrom-Json
 }
 
+function Get-LocalHostAllowlistSha256([string]$MachineName) {
+  $homePath = $env:CODE_CONDUCTOR_HOME
+  if (-not $homePath) {
+    $profilePath = if ([IO.Path]::DirectorySeparatorChar -eq '\') { $env:USERPROFILE } else { $env:HOME }
+    if (-not $profilePath) { $profilePath = [Environment]::GetFolderPath('UserProfile') }
+    if (-not $profilePath) { throw 'Cannot resolve the owner home directory.' }
+    $homePath = [IO.Path]::Combine($profilePath, '.code-conductor')
+  }
+  $basePath = (Get-Location -PSProvider FileSystem).ProviderPath
+  $path = [IO.Path]::GetFullPath([IO.Path]::Combine($basePath, $homePath, 'r3-allowed-hosts.json'))
+  $repoPrefix = [IO.Path]::GetFullPath([IO.Path]::Combine($HarnessRoot, '..', '..')).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+  if ($path.StartsWith($repoPrefix, [StringComparison]::OrdinalIgnoreCase)) { throw 'The allowlist must be outside the repository.' }
+
+  $item = Get-Item -LiteralPath $path -Force
+  if ($item -isnot [IO.FileInfo] -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -gt $MaxRecordBytes) {
+    throw 'The allowlist must be a bounded regular file.'
+  }
+  for ($dir = $item.Directory; $null -ne $dir; $dir = $dir.Parent) {
+    if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'The allowlist path cannot traverse a reparse point.' }
+  }
+
+  # Bound the actual read and validate and hash the same bytes, not a second read of the path.
+  $buffer = New-Object byte[] ($MaxRecordBytes + 1)
+  $stream = [IO.File]::Open($item.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+  try {
+    $length = 0
+    while ($length -lt $buffer.Length) {
+      $read = $stream.Read($buffer, $length, $buffer.Length - $length)
+      if ($read -eq 0) { break }
+      $length += $read
+    }
+  } finally { $stream.Dispose() }
+  if ($length -gt $MaxRecordBytes) { throw 'The allowlist is oversized.' }
+  $text = [Text.UTF8Encoding]::new($false, $true).GetString($buffer, 0, $length).TrimStart([char]0xFEFF)
+  if (-not $text.TrimStart().StartsWith('{')) { throw 'The allowlist must be a JSON object.' }
+  $local = ConvertFrom-Json -InputObject $text
+  $property = $local.PSObject.Properties['allowedHosts']
+  if (@($local.PSObject.Properties).Count -ne 1 -or -not $property -or $property.Name -cne 'allowedHosts' -or
+      $property.Value -isnot [array] -or $property.Value.Count -ne 1 -or $property.Value[0] -isnot [string] -or
+      [string]::IsNullOrWhiteSpace($property.Value[0]) -or
+      -not [string]::Equals($property.Value[0], $MachineName, [StringComparison]::Ordinal)) {
+    throw 'The allowlist must name this computer exactly once.'
+  }
+  $bytes = New-Object byte[] $length
+  [Array]::Copy($buffer, $bytes, $length)
+  Get-Sha256Bytes $bytes
+}
+
 $runId = [guid]::NewGuid().ToString()
 $evidence = [ordered]@{
-  schemaVersion = 1; label = 'SYNTHETIC'; r3ExecutionEnabled = $false; runId = $runId
-  mode = $(if ($DryRun) { 'dry-run' } else { 'real' }); host = [Environment]::MachineName
+  schemaVersion = 2; label = 'SYNTHETIC'; r3ExecutionEnabled = $false; runId = $runId
+  mode = $(if ($DryRun) { 'dry-run' } else { 'real' }); localAllowlistSha256 = $null
   inputs = [ordered]@{
     approvedSnapshotSha256 = $(if ($ApprovedSnapshotSha256 -cmatch $Sha256Pattern) { $ApprovedSnapshotSha256 } else { $null })
     approvalId = $(if ($ApprovalId -cmatch $ApprovalPattern) { $ApprovalId } else { $null })
@@ -555,8 +603,8 @@ try {
   }
 
   if (-not $DryRun) {
-    $allowed = @(Get-Prop (Get-Prop $config 'realMode') 'allowedHosts' | Where-Object { $_ -is [string] -and $_ })
-    if (-not ($allowed | Where-Object { $_ -ieq [Environment]::MachineName })) { Stop-Run 'refused' 'host-not-allowed' 'This host is not named in the harness config; real mode refuses.' }
+    try { $evidence.localAllowlistSha256 = Get-LocalHostAllowlistSha256 ([Environment]::MachineName) }
+    catch { Stop-Run 'refused' 'host-not-allowed' 'The owner-local allowlist is missing, invalid, or does not name this computer exactly; real mode refuses.' }
     if (-not ($PSVersionTable.PSEdition -eq 'Desktop' -or $IsWindows)) { Stop-Run 'refused' 'backend' 'Real mode requires Windows Hyper-V.' }
   }
 
