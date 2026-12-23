@@ -1323,6 +1323,30 @@ function New-R3HelloEnrollment { throw 'Mock enrollment must not be called durin
     Assert ($bundleScript -match 'constants\.O_CREAT \| constants\.O_EXCL') 'the output is created exclusively, not followed through an existing link'
   }
 
+  Test-Case 'owner offline staging resolves the wrapper helper and selected host Node' {
+    $parseErrors = $null
+    $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $Source 'Start-R3Run.ps1'), [ref]$null, [ref]$parseErrors)
+    Assert ($parseErrors.Count -eq 0) 'the owner wrapper parses'
+    $assignment = $ast.Find({
+      param($item)
+      $item -is [Management.Automation.Language.AssignmentStatementAst] -and $item.Left.Extent.Text -ceq '$ops'
+    }, $false)
+    Assert ($null -ne $assignment) 'the wrapper defines its production operations'
+
+    $node = @{ Source = 'selected-host-node.exe' }
+    function New-R3OfflineToolchain($Repository, $ScratchRoot, $NodeExecutable) {
+      Assert ($Repository -ceq 'reviewed-clone') 'staging receives the reviewed clone'
+      Assert ($ScratchRoot -ceq 'isolated-scratch') 'staging receives the owner run scratch root'
+      Assert ($NodeExecutable -ceq 'selected-host-node.exe') 'staging receives the selected host Node path'
+      'staged-toolchain'
+    }
+    function Invoke-StagingOperation($Ops) { & $Ops.StageOfflineToolchain 'reviewed-clone' 'isolated-scratch' }
+
+    # Load only the callback definitions, not the wrapper preflight or owner prompts.
+    . ([scriptblock]::Create($assignment.Extent.Text))
+    Assert ((Invoke-StagingOperation $ops) -ceq 'staged-toolchain') 'the production callback returns the staging helper result'
+  }
+
   Test-Case 'owner TypeScript bootstrap confines project configs and compiler outputs' {
     $startPath = Join-Path $Source 'Start-R3Run.ps1'
     $tokens = $null; $parseErrors = $null
