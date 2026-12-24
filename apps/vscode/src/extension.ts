@@ -12,13 +12,13 @@ import { discoveryInventory } from './discovery.js';
 import { loadConfiguration, type ConfigurationName } from '@code-conductor/policy';
 import { readBoundedFile } from '@code-conductor/policy/bounded-read';
 import { defaultWorktreeRoot, githubOriginRepository, readRepositoryRoots, readRepositoryRootsAsync, resolveRepositoryRoot } from '@code-conductor/git';
-import { pullRequestInOrigin, recordedPullRequest } from './pull-request-link.js';
+import { pullRequestInOrigin, recordedGatekeeperEvidence, recordedPullRequest } from './pull-request-link.js';
 import { nextActions, printable, type NextAction } from '@code-conductor/runtime/next-actions';
 import { validateContract } from '@code-conductor/schemas';
 import type { RunManifest } from '@code-conductor/schemas';
 import { nativeOperation, signInHint } from './native-actions.js';
 import { declaredPacks, manifestTargets, isCatalogVersionId, listSavedPlans, planReviewMarkdown, readMetadata, readSavedPlan, REVIEWED_PACK_PINS, SUPPORTED_APM_VERSION, type InstallAction, type SavedPlanSummary } from '@code-conductor/apm-adapter';
-import { runStartedAt, runSummaryMarkdown, runTitle } from './run-summary.js';
+import { runStartedAt, runSummaryMarkdown, runTitle, type RunGitHubRecords } from './run-summary.js';
 import * as vscode from 'vscode';
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -204,6 +204,13 @@ function journalTooLarge(runId: string): boolean {
 function storedProgress(runId: string): ProgressEvent[] {
   return progressEvents(storedJournal(runId), runId);
 }
+/** The run's recorded pull request and the newest Gatekeeper evidence for it, from its own journal only (D-086). */
+function runGitHubRecords(runId: string): RunGitHubRecords {
+  const journal = storedJournal(runId);
+  const pullRequest = recordedPullRequest(journal, runId);
+  const gatekeeper = recordedGatekeeperEvidence(journal, runId, pullRequest);
+  return { ...(pullRequest ? { pullRequest } : {}), ...(gatekeeper ? { gatekeeper } : {}), ...(journalTooLarge(runId) ? { journalTooLarge: true } : {}) };
+}
 
 function decisionLook(decision: string): { icon: string; color?: string } {
   switch (decision) {
@@ -294,7 +301,7 @@ function runNode(manifest: RunManifest, scope: Exclude<RunScope, 'hidden'>): Nod
     });
   }
   // A draft pull request the run opened: navigation only, and the repository's origin is checked on every click.
-  const pullRequest = actionable ? recordedPullRequest(storedJournal(runId), runId) : undefined;
+  const { pullRequest, gatekeeper } = actionable ? runGitHubRecords(runId) : {};
   if (actionable && !pullRequest && journalTooLarge(runId)) {
     children.push({ label: 'Pull request: not shown', description: 'the run journal is larger than 1 MiB', icon: 'warning', tooltip: 'Code Conductor reads at most 1 MiB of a run\'s journal, so it cannot tell whether this run opened a pull request. Look for it on GitHub.' });
   }
@@ -305,7 +312,18 @@ function runNode(manifest: RunManifest, scope: Exclude<RunScope, 'hidden'>): Nod
       label: `Pull request #${pullRequest.number}`, description: `${printable(pullRequest.repository, 80)} · opened as a draft · origin checked on open`,
       icon: 'git-pull-request', tooltip: `Opened by ccon pr --create at ${printable(pullRequest.at, 40)}${pullRequest.head ? ` for ${pullRequest.head.slice(0, 12)}` : ''}. Opens on GitHub only when this repository's origin is ${printable(pullRequest.repository, 80)}. A link never says the pull request is open, merged or passing.`,
       command: link('pull', 'Open pull request on GitHub'),
-      children: [{ label: 'Checks', description: 'CI and required checks on GitHub · origin checked on open', icon: 'checklist', tooltip: 'Opens the pull request\'s Checks tab on GitHub. Their results are read there, not here.', command: link('checks', 'Open pull request checks on GitHub') }],
+      children: [
+        { label: 'Checks', description: 'CI and required checks on GitHub · origin checked on open', icon: 'checklist', tooltip: 'Opens the pull request\'s Checks tab on GitHub. Their results are read there, not here.', command: link('checks', 'Open pull request checks on GitHub') },
+        // Recorded Gatekeeper evidence (D-086): opens the read-only run summary; GitHub is never read here.
+        gatekeeper
+          ? {
+            label: 'Gatekeeper evidence', description: `${gatekeeper.ready ? 'all signals green' : `not ready · ${gatekeeper.blockers} blocker(s)`} then · ${gatekeeper.head.slice(0, 12)}${gatekeeper.headMatchesRun === false ? ' (not the run\'s commit)' : ''} · ${printable(gatekeeper.at, 30)}`,
+            icon: 'shield', ...(gatekeeper.ready ? { color: 'charts.green' } : { color: 'charts.yellow' }),
+            tooltip: `Recorded by ccon github-gate --run from gh pr view (read-only) at ${printable(gatekeeper.at, 40)} for head ${gatekeeper.head}. Review decision ${printable(gatekeeper.reviewDecision, 40)}; merge state ${printable(gatekeeper.mergeState, 40)}; checks ${gatekeeper.checks.passed}/${gatekeeper.checks.total} passed. A historical observation, not current state or an approval.`,
+            command: open,
+          }
+          : { label: 'Gatekeeper evidence', description: 'none recorded', icon: 'circle-outline', tooltip: `No Gatekeeper evidence is recorded for this pull request. Run \`ccon github-gate --run ${runId}\` in a terminal to record what GitHub reports; Runs never reads GitHub.`, command: open },
+      ],
     });
   }
   const captures = manifest.results.flatMap((result) => result.evidence).filter((item) => isCaptureId(item.id) && ['test', 'tool'].includes(item.kind) && typeof item.sha256 === 'string' && /^[a-f0-9]{64}$/.test(item.sha256));
@@ -790,7 +808,9 @@ class RunSummaryProvider implements vscode.TextDocumentContentProvider {
     if (!manifest || scope === 'hidden') return `Run ${runId} could not be read here. Use \`ccon next --run ${runId}\` in a terminal.`;
     let actions: NextAction[] = [];
     try { if (scope === 'actionable') actions = nextActions(manifest, { worktreeRoot: defaultWorktreeRoot() }); } catch { /* summary without next actions */ }
-    return runSummaryMarkdown(manifest, actions, storedProgress(runId), scope === 'actionable' ? undefined : readOnlyRunLabel[scope]);
+    return scope === 'actionable'
+      ? runSummaryMarkdown(manifest, actions, storedProgress(runId), runGitHubRecords(runId))
+      : runSummaryMarkdown(manifest, actions, storedProgress(runId), undefined, readOnlyRunLabel[scope]);
   }
 }
 
