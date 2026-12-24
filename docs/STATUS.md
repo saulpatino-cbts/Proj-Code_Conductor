@@ -246,7 +246,7 @@ open. See [APM workflows](APM-WORKFLOWS.md).
   knowledge, a pull request and packs, and activation without processes on a warm start and
   with PATH probes only on a first run. #139 is closed; its remaining scope moved to
   follow-ups. Durable repository identity is specified in
-  [ADR 0025](adr/0025-durable-repository-identity.md): new runs match Git roots,
+  [ADR 0026](adr/0026-durable-repository-identity.md): new runs match Git roots,
   while historical path matches are labeled read-only. Other follow-ups include live Doctor
   trusted and billed-key states
   ([#261](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/261)), macOS and

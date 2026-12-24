@@ -1,9 +1,9 @@
-# ADR 0025 - Durable repository identity for VS Code runs
+# ADR 0026 - Durable repository identity for VS Code runs
 
 - **Status:** Accepted (repository owner)
 - **Date:** 2026-12-24
 - **Scope:** VS Code Runs and commands scoped to a selected repository
-- **Related:** D-084, [#260](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/260)
+- **Related:** D-085, [#260](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/260)
 
 ## Context
 
@@ -31,11 +31,10 @@ discovery, a provider, APM or MCP.
 - A missing field in a historical or imported record means **path-matched;
   identity unverified**. Show only a canonical path match and offer only the
   read-only summary. Do not backfill identity from today's checkout.
-- An empty root set in a new record means identity could not be established
-  (for example, no commits, shallow history, or a failed or bounded-out read).
-  Such a run is never scoped to a VS Code repository. Its record remains in the
-  private store for explicit CLI lookup. Restricted Mode does not run Git for
-  identity lookup.
+- Shallow clones and repositories with no commits record an empty root set,
+  as do failed or bounded-out identity reads. VS Code hides these runs rather
+  than matching them by path. Their records remain in the private store for
+  explicit CLI lookup. Restricted Mode does not run Git for identity lookup.
 
 ## Consequences
 
