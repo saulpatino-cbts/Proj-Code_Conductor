@@ -81,6 +81,14 @@ vi.mock('node:child_process', async (original) => {
   // spawnSync is stubbed; the asynchronous launchers keep their behaviour but record each call.
   return { ...actual, spawnSync: vi.fn(() => ({ status: 1 })), spawn: vi.fn(actual.spawn), execFile: vi.fn(actual.execFile), execFileSync: vi.fn(actual.execFileSync), exec: vi.fn(actual.exec), execSync: vi.fn(actual.execSync), fork: vi.fn(actual.fork) };
 });
+function fixtureIdentity(path: string) {
+  return { rootCommits: existsSync(path) ? [createHash('sha1').update(realpathSync.native(path)).digest('hex')] : [] };
+}
+vi.mock('@code-conductor/git', async (original) => {
+  const readRoots = vi.fn((path: string) => fixtureIdentity(path).rootCommits);
+  return { ...await original<typeof import('@code-conductor/git')>(), readRepositoryRoots: readRoots, readRepositoryRootsAsync: async (path: string) => readRoots(path) };
+});
+import { readRepositoryRoots } from '@code-conductor/git';
 import * as knowledge from '../../apps/vscode/src/knowledge.js';
 import { activate } from '../../apps/vscode/src/extension.js';
 import { startupSnapshot } from '../../apps/vscode/src/startup.js';
@@ -105,7 +113,7 @@ async function setup(withStart: boolean, beforeActivate?: (repository: string) =
   const extension = join(temp, 'extension'); mkdirSync(join(extension, 'dist'), { recursive: true }); writeFileSync(join(extension, 'dist/ccon.js'), '');
   vi.stubEnv('CODE_CONDUCTOR_HOME', join(temp, 'home'));
   const runId = 'CC-test'; const runPath = join(temp, 'home/runs', runId); mkdirSync(runPath, { recursive: true });
-  const run = { runId, task: { id: 'T', objective: 'Test execution overview', repository, acceptanceCriteria: [], risk: 'R1', constraints: [], createdAt: new Date().toISOString() }, assignments: [{ id: 'A', taskId: 'T', agentId: 'builder', role: 'builder', stance: 'constructive', provider: 'openai', harness: 'codex', billingChannel: 'subscription', authority: ['observe'], dependsOn: [] }], results: [], gates: [] };
+  const run = { runId, task: { id: 'T', objective: 'Test execution overview', repository, acceptanceCriteria: [], risk: 'R1', constraints: [], createdAt: new Date().toISOString() }, repositoryIdentity: fixtureIdentity(repository), assignments: [{ id: 'A', taskId: 'T', agentId: 'builder', role: 'builder', stance: 'constructive', provider: 'openai', harness: 'codex', billingChannel: 'subscription', authority: ['observe'], dependsOn: [] }], results: [], gates: [] };
   writeFileSync(join(runPath, 'manifest.json'), JSON.stringify(run));
   if (withStart) writeFileSync(join(runPath, 'events.jsonl'), JSON.stringify({ runId, assignmentId: 'A', type: 'assignment.started', at: new Date().toISOString() }) + '\n');
   host.folders = [{ uri: { fsPath: repository }, name: 'repository' }];
@@ -179,6 +187,33 @@ async function rowContract(): Promise<{ all: Array<{ node: any; path: string }>;
   return { all, silent };
 }
 describe('extension task, evidence and knowledge events', () => {
+  it('hides a replaced checkout run and refuses direct commands for it and for legacy runs', async () => {
+    const { run, runPath } = await setup(false);
+    const read = vi.mocked(readRepositoryRoots);
+    const vscode = await import('vscode');
+    const render = () => host.providers.get('code-conductor-run').provideTextDocumentContent(vscode.Uri.parse(`code-conductor-run:/${run.runId}.md`));
+    const replan = host.commands.get('codeConductor.replanRun')!;
+    const next = host.commands.get('codeConductor.nextActions')!;
+    try {
+      read.mockReturnValue(['f'.repeat(40)]);
+      await host.commands.get('codeConductor.refreshRuns')!();
+      expect(rows()).toEqual([]);
+      expect(render()).not.toContain(run.task.objective);
+      await replan(run.runId);
+      await next(run.runId);
+      const { repositoryIdentity: _identity, ...legacy } = run;
+      writeFileSync(join(runPath, 'manifest.json'), JSON.stringify(legacy));
+      await host.commands.get('codeConductor.refreshRuns')!();
+      expect(rows()[0]).toMatchObject({ contextValue: 'readOnlyRun', description: 'Path-matched; identity unverified (read-only)' });
+      expect(rows()[0].children.every((row: { command?: { command: string } }) => row.command?.command === 'codeConductor.openRun')).toBe(true);
+      expect(render()).toContain('Path-matched; identity unverified (read-only)');
+      await replan(run.runId);
+      await next(run.runId);
+      expect(host.inputOptions).toEqual([]);
+      expect(host.pickOptions).toEqual([]);
+      expect(host.tasks).toEqual([]);
+    } finally { read.mockImplementation((path) => fixtureIdentity(path).rootCommits); }
+  });
   it('explains why orchestrator setup cannot start without a selected trusted repository', async () => {
     await setup(false);
     host.trusted = false;
@@ -924,7 +959,7 @@ process.exit(2);
     writeFileSync(join(runPath, '..', secondId, 'manifest.json'), JSON.stringify(second));
     const foreignRepository = join(temp, 'other-repository'); mkdirSync(foreignRepository);
     const foreignId = 'CC-test-foreign'; mkdirSync(join(runPath, '..', foreignId));
-    writeFileSync(join(runPath, '..', foreignId, 'manifest.json'), JSON.stringify({ ...run, runId: foreignId, task: { ...run.task, repository: foreignRepository, objective: 'Other repository run' }, assignments: [{ ...run.assignments[0]!, agentId: 'agent-foreign-only', role: 'foreign-role' }] }));
+    writeFileSync(join(runPath, '..', foreignId, 'manifest.json'), JSON.stringify({ ...run, runId: foreignId, repositoryIdentity: fixtureIdentity(foreignRepository), task: { ...run.task, repository: foreignRepository, objective: 'Other repository run' }, assignments: [{ ...run.assignments[0]!, agentId: 'agent-foreign-only', role: 'foreign-role' }] }));
     await host.commands.get('codeConductor.refreshRuns')!();
     const runs = () => rows().filter((row: any) => row.contextValue === 'run');
     // Every top-level row, so a foreign record shown as an unavailable row is caught too.
@@ -994,6 +1029,7 @@ process.exit(2);
     writeFileSync(join(foreignRunPath, 'manifest.json'), JSON.stringify({
       ...run,
       runId: foreignRunId,
+      repositoryIdentity: fixtureIdentity(foreignRepository),
       task: { ...run.task, repository: foreignRepository, objective: 'Foreign repository run' },
     }));
     host.folders = [
@@ -1013,7 +1049,7 @@ process.exit(2);
     const repository = run.task.repository;
     const other = join(temp, 'other'); mkdirSync(other);
     mkdirSync(join(runPath, '..', 'CC-other'));
-    writeFileSync(join(runPath, '..', 'CC-other', 'manifest.json'), JSON.stringify({ ...run, runId: 'CC-other', task: { ...run.task, repository: other, objective: 'Other repository run' } }));
+    writeFileSync(join(runPath, '..', 'CC-other', 'manifest.json'), JSON.stringify({ ...run, runId: 'CC-other', repositoryIdentity: fixtureIdentity(other), task: { ...run.task, repository: other, objective: 'Other repository run' } }));
     const runLabels = () => rows().map((node: any) => node.label).filter((label: string) => !label.startsWith('Unassociated'));
     const activeApmWatchers = () => host.watchers.filter((pattern: any) => String(pattern?.pattern).includes('apm.yml') && !pattern.disposed).map((pattern: any) => pattern.base.uri.fsPath).sort();
     const foldersChanged = async (folders: string[]) => {
@@ -1068,7 +1104,7 @@ process.exit(2);
   });
   it('excludes foreign, malformed and oversized manifests without crashing the cockpit', async () => {
     const { runPath, run } = await setup(false);
-    for (const text of ['{bad', JSON.stringify({ ...run, task: { ...run.task, repository: temp } }), 'x'.repeat(1048577)]) {
+    for (const text of ['{bad', JSON.stringify({ ...run, repositoryIdentity: fixtureIdentity(temp), task: { ...run.task, repository: temp } }), 'x'.repeat(1048577)]) {
       writeFileSync(join(runPath, 'manifest.json'), text);
       await host.commands.get('codeConductor.refreshRuns')!();
       expect(rows().some((row: any) => row.contextValue === 'run')).toBe(false);
@@ -1090,7 +1126,7 @@ process.exit(2);
     expect(existsSync(join(temp, 'home'))).toBe(false);
     const write = (runId: string, objective: string) => {
       mkdirSync(join(runs, runId), { recursive: true });
-      writeFileSync(join(runs, runId, 'manifest.json'), JSON.stringify({ runId, task: { id: 'T', objective, repository, acceptanceCriteria: [], risk: 'R1', constraints: [], createdAt: new Date().toISOString() }, assignments: [], results: [], gates: [] }));
+      writeFileSync(join(runs, runId, 'manifest.json'), JSON.stringify({ runId, task: { id: 'T', objective, repository, acceptanceCriteria: [], risk: 'R1', constraints: [], createdAt: new Date().toISOString() }, repositoryIdentity: fixtureIdentity(repository), assignments: [], results: [], gates: [] }));
     };
     // Looking for the store never creates it.
     await vi.advanceTimersByTimeAsync(15000);
@@ -1500,7 +1536,7 @@ process.exit(2);
     // A run that is not recorded for this repository is reported, never opened.
     const foreignRepository = join(temp, 'foreign-repository'); mkdirSync(foreignRepository);
     const foreignRunPath = join(runPath, '..', 'CC-foreign-knowledge'); mkdirSync(foreignRunPath, { recursive: true });
-    writeFileSync(join(foreignRunPath, 'manifest.json'), JSON.stringify({ ...run, runId: 'CC-foreign-knowledge', task: { ...run.task, repository: foreignRepository } }));
+    writeFileSync(join(foreignRunPath, 'manifest.json'), JSON.stringify({ ...run, runId: 'CC-foreign-knowledge', repositoryIdentity: fixtureIdentity(foreignRepository), task: { ...run.task, repository: foreignRepository } }));
     note('Foreign run', 'foreign-run', 'evidence', [{ kind: 'run', id: 'CC-foreign-knowledge' }]);
     const beforeForeign = host.opened.length; const beforeInfo = info.mock.calls.length;
     host.picks = [only('Foreign run'), 'Open a source', 'first'];
@@ -1706,7 +1742,7 @@ process.exit(2);
     const shownText = [vscode.window.showErrorMessage, vscode.window.showWarningMessage, vscode.window.showInformationMessage].flatMap((fn: any) => fn.mock.calls.map((call: unknown[]) => String(call[0])));
     expect(shownText.filter((text) => /TypeError|ReferenceError|Cannot read propert|is not a function|is not iterable/.test(text))).toEqual([]);
   });
-  it.skipIf(process.platform !== 'linux')('starts no process at activation or first render with knowledge connected, packs and a pull request link (#139 re-audit)', async () => {
+  it.skipIf(process.platform !== 'linux')('starts no discovery, provider, APM or MCP process on warm activation with the local Git identity lookup stubbed', async () => {
     const scan = vi.spyOn(knowledge, 'indexVault');
     const launchers = [spawnSync, spawn, execFile, execFileSync, exec, execSync, fork].map((fn) => vi.mocked(fn as (...args: unknown[]) => unknown));
     const { state } = await setup(true, (repository) => {
@@ -1944,7 +1980,7 @@ process.exit(2);
   it('refreshes the Packs rows when APM metadata changes outside VS Code (#139)', async () => {
     const { run } = await setup(false);
     const repository = run.task.repository;
-    expect(host.watchers).toEqual(expect.arrayContaining([expect.objectContaining({ base: host.folders[0], pattern: '{apm.yml,apm.lock.yaml,.apm,.apm/skills,.apm/skills/*}' })]));
+    expect(host.watchers).toEqual(expect.arrayContaining([expect.objectContaining({ base: host.folders[0], pattern: expect.stringContaining('apm.yml,apm.lock.yaml,.apm,.apm/skills,.apm/skills/*') })]));
     writeFileSync(join(repository, 'apm.lock.yaml'), 'lockfile_version: "1"\ndependencies: []\n');
     const changes = host.changes.length;
     host.listeners.get('apmCreate')!({ path: watcherPath(join(repository, 'apm.lock.yaml')) });

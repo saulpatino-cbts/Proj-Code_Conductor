@@ -19,7 +19,7 @@ export function runTitle(manifest: RunManifest, max = 72): string {
  * gates, next actions, findings, risks and what was not verified. Every line of agent-chosen
  * text goes through `printable`, so run records cannot inject editor-visible control text.
  */
-export function runSummaryMarkdown(manifest: RunManifest, actions: readonly NextAction[], events: readonly ProgressEvent[] = []): string {
+export function runSummaryMarkdown(manifest: RunManifest, actions: readonly NextAction[], events: readonly ProgressEvent[] = [], scopeLabel?: string): string {
   const p = (text: string, max = 600): string => printable(text, max, false).replace(/[\\`*_[\]<>|]/g, '\\$&');
   const code = (text: string, max = 600): string => {
     const value = printable(text, max, false);
@@ -36,6 +36,8 @@ export function runSummaryMarkdown(manifest: RunManifest, actions: readonly Next
     '',
     `- **Objective:** ${p(manifest.task.objective)}`,
     `- **Risk:** ${p(manifest.task.risk, 8)}${manifest.task.repository ? `  **Repository:** ${code(manifest.task.repository, 300)}` : ''}`,
+    ...(scopeLabel ? [`- **Repository scope:** ${p(scopeLabel)}`] : []),
+    ...(manifest.repositoryIdentity?.origin ? [`- **Recorded origin (informational):** ${code(manifest.repositoryIdentity.origin, 300)}`] : []),
     `- **Started:** ${runStartedAt(manifest.runId)}`,
     `- **Decision:** ${decision ? `\`${p(shownDecision, 40)}\` — ${p(decision.rationale)}${shownDecision !== decision.decision ? ` (Recorded decision: ${p(decision.decision, 40)}; incomplete or contradictory evidence requires review.)` : ''}` : shownDecision === 'planned' ? '`planned` — nothing was executed' : '`incomplete` — execution observed; no final decision recorded'}`,
     '',
