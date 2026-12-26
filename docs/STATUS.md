@@ -349,9 +349,10 @@ ordinary workspaces without an accepted receipt continue on the generic lanes.
   2026-12-13 after an audit of its acceptance criteria
   ([evidence](validation/2026-12-13-issue-14-release-audit.md)). The v0.2.0 Release run passed
   every job, including the Marketplace publish. The v0.2.0 checksums and the strict
-  provenance check verify. The Marketplace package installed into a clean Linux profile. Not
-  built yet: a pre-release channel and a standalone CLI
-  ([#267](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/267)). The privacy and
+  provenance check verify. The Marketplace package installed into a clean Linux profile. A
+  pre-release channel (odd minor versions) and a standalone `ccon` CLI release asset are
+  implemented in the Release workflow but not yet exercised by a tag
+  ([#267](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/267), ADR 0034, D-093). The privacy and
   telemetry disclosure and the Marketplace signature check were added on 2026-12-13
   ([#268](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/268); README "Privacy
   and telemetry", `tests/policy/privacy-disclosure.test.ts`).
