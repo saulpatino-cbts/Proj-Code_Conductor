@@ -265,7 +265,9 @@ function runNode(manifest: RunManifest, scope: Exclude<RunScope, 'hidden'>): Nod
     });
     const blocking = result?.findings.filter((finding) => finding.blocking).length ?? 0;
     children.push({
-      label: `${printable(assignment.role, 40)} · ${harnessLabel(assignment.harness)}`,
+      label: assignment.manualSpecialist
+        ? `${printable(assignment.role, 40)} · ${printable(assignment.manualSpecialist.id, 80)} (manual referral)`
+        : `${printable(assignment.role, 40)} · ${harnessLabel(assignment.harness)}`,
       description: result ? `${observation.state === 'human_required' ? 'needs a person · ' : ''}${printable(result.status, 40)} · ${printable(result.recommendation, 40)}${blocking ? ` · ${blocking} blocking` : ''}` : observation.state === 'unknown' ? 'unknown / stale' : observation.state === 'blocked' && failedDependencies.length ? `blocked · ${failedDependencies.join(', ')}` : observation.state,
       tooltip: markdown([`${printable(assignment.agentId, 80)} (${printable(assignment.stance, 20)}, ${printable(assignment.surface ?? 'surface unknown', 20)})`, `Depends on: ${assignment.dependsOn.map((id) => printable(id, 80)).join(', ') || 'none'}. Provider: ${printable(assignment.provider, 60)}. Billing lane: ${printable(assignment.billingChannel, 30)} (planned, not authenticated). Current availability/trust: not recorded here. Authority: ${assignment.authority.map((item) => printable(item, 40)).join(', ')}.`, ...(failedDependencies.length ? [`Blocked by prerequisite result: ${failedDependencies.join(', ')}.`] : []), ...(observation.observedAt ? [`Last observation: ${observation.observedAt}. A start event is not a heartbeat.`] : []), ...(result ? [assignmentTimes(result), ...result.blockers.map((b) => `- ⛔ ${printable(b, 400, false)}`), ...result.findings.map((f) => `- ${f.blocking ? '🛑' : '•'} ${printable(f.severity, 20)}: ${printable(f.summary, 400, false)}`), ...(result.notVerified ?? []).map((n) => `- not verified: ${printable(n, 300, false)}`)] : [])].join('\n')),
       ...statusLook(observation.state), command: open,
