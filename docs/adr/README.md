@@ -45,3 +45,4 @@ Do not use an ADR to justify bypassing a failing deterministic gate. Fix the pro
 - [ADR 0029 — Notes can declare a pack by its package reference](0029-pack-knowledge-sources.md) (Proposed, pending owner confirmation).
 - [ADR 0030 — Reviewed managed-block updates for existing knowledge notes](0030-reviewed-managed-knowledge-writes.md) (Proposed, pending owner confirmation).
 - [ADR 0031 — Related knowledge from a named specialist](0031-agent-related-knowledge.md).
+- [ADR 0032 — Knowledge in a Remote - WSL window, and Windows CI for the knowledge tests](0032-remote-wsl-knowledge-and-windows-ci.md).

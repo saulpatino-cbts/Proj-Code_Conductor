@@ -132,8 +132,9 @@ PR #147 adds explicit existing-vault/folder selection,
 repository-bound typed metadata, local source hashes, stale/broken states,
 click-time invalidation and native editor/Obsidian navigation. It creates no
 notes, copies no private run content and starts no indexing/provider/network
-operation at activation or connection. Indexing supports trusted local Linux
-hosts only; Windows/macOS/remote indexing fails explicitly.
+operation at activation or connection. Indexing supports trusted Linux hosts,
+local or Remote - WSL ([ADR 0032](adr/0032-remote-wsl-knowledge-and-windows-ci.md));
+Windows/macOS and other remote indexing fails explicitly.
 
 The implementation reuses descriptor-bound reads, excludes hidden/credential
 and configured private-state paths, bounds traversal and total reads, and charges
@@ -326,7 +327,7 @@ ordinary workspaces without an accepted receipt continue on the generic lanes.
   walkthrough included the Obsidian URI opening the exact note. #141 was closed on
   2026-12-13; its remaining scope moved to follow-ups: a live VSIX walkthrough ([#254](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/254)),
   CLI diagnostics ([#255](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/255); implemented as the read-only `ccon knowledge` over a shared `@code-conductor/knowledge` package, [ADR 0028](adr/0028-shared-knowledge-index-and-cli-diagnostics.md) proposed, awaiting review and a Linux test run), Windows CI and a decision on Windows, macOS and Remote - WSL
-  indexing ([#256](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/256)), an Agent entry point ([#257](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/257)), and a reviewed write workflow for
+  indexing ([#256](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/256); decided in [ADR 0032](adr/0032-remote-wsl-knowledge-and-windows-ci.md): Remote - WSL supported, native Windows and macOS still refused, and a `knowledge-windows` CI job, all awaiting validation under D-091), an Agent entry point ([#257](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/257)), and a reviewed write workflow for
   existing notes ([#258](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/258)), which ADR 0023 leaves to its own reviewed slice. No automatic
   vault write is authorized by connection.
 - #137 (a cloud-synced Second Brain) was closed as not planned on 2026-12-10: the
@@ -373,8 +374,8 @@ ordinary workspaces without an accepted receipt continue on the generic lanes.
   re-checked on agy 1.5.30 on 2026-12-13: a headless `accept-edits` run wrote outside its
   workspace ([evidence](validation/2026-12-13-issue-18-agy-revalidation.md)). #18 is closed;
   the next re-check is [#269](https://github.com/saulpatinojr/Proj-Code_Conductor/issues/269).
-- Context file reads and initial knowledge indexing require supported local Linux
-  descriptor protection. The context optimizer MCP transport remains experimental.
+- Context file reads and knowledge indexing require Linux descriptor protection (local
+  Linux or WSL; ADR 0032). The context optimizer MCP transport remains experimental.
 - No release, Marketplace publication, cloud provisioning or GitHub Project board
   change was performed during these implementation slices.
 - PR creation and merge are owner-authorized after required checks; runtime
