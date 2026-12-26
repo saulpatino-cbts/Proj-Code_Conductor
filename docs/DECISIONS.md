@@ -100,6 +100,14 @@ This file is the durable record of user-approved architectural decisions. It exi
 | D-086 | Gatekeeper evidence is recorded with a run as a `gatekeeper.observed` event in its `events.jsonl`, never in the manifest, and only by `ccon github-gate --run <id>`, which reads the run's own recorded pull request (`pull_request.created`) read-only with `gh pr view`. A record holds the source, time, repository, number, the head commit GitHub reported and whether it is the commit the run pushed, GitHub enumerations (state, review decision, merge state), a draft flag, counts and the result; no PR-chosen text (title, body, branch, check or reviewer names). Nothing is recorded for another pull request or without a head commit. The Runs view and summary show only the newest valid record for the run's recorded pull request, or say none is recorded; they never read GitHub, and a record is history, not current state, approval or merge authority. The pull request and Gatekeeper readers live in `@code-conductor/runtime/run-records`. See docs/GITHUB.md. | LOCKED |
 | D-090 | The VS Code Runs view exposes **Related knowledge** for a recorded named specialist referral only with the user-enabled knowledge layer in the selected, trusted local Linux workspace. It reuses an `agent` note and explicitly declared backlinks. This is read-only navigation, not a new source kind, invocation evidence or authority. See ADR 0031. | LOCKED |
 
+## Decisions awaiting validation
+
+Approved for implementation but not yet locked. Each moves to **Locked decisions** with status LOCKED once its listed validation passes, or is revised through its ADR.
+
+| ID | Decision | Status |
+|---|---|---|
+| D-087 | The knowledge index, its connection and path checks, its scan limits (`KNOWLEDGE_INDEX_LIMITS`) and the read-only review live in one shared package, `@code-conductor/knowledge`, used unchanged by the VS Code extension and by `ccon knowledge`. `ccon knowledge --vault <dir> --folder <folder> [--repo <dir>] [--review] [--json]` reports the requested and resolved connection, the limits, counts and the index's own diagnostics for that explicit vault folder, with one uncached scan. It reads no saved connection and saves none, writes nothing, starts no background process and needs no Obsidian; it shows no note text. Notes are read only on Linux (including WSL); elsewhere it touches no path and reports the platform as unsupported. Vault setup (D-082) stays in the extension. See ADR 0028. | VALIDATE |
+
 ## Validated implementation facts
 
 | ID | Fact | Evidence/status |
