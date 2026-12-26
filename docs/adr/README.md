@@ -38,5 +38,6 @@ Do not use an ADR to justify bypassing a failing deterministic gate. Fix the pro
 - [ADR 0022 — A local-model lane: a read-only advisory reviewer on loopback](0022-local-model-advisory-reviewer-lane.md) (Proposed).
 - [ADR 0023 — An opt-in knowledge layer created through the Obsidian CLI](0023-optional-knowledge-layer-via-obsidian-cli.md).
 - [ADR 0024 — An owner-approved R4 protected action path](0024-owner-approved-r4-protected-action-path.md).
+- [ADR 0025 — Knowledge receipts, decision history and a read-only knowledge review](0025-knowledge-receipts-decision-history-and-review.md).
 - [ADR 0026 — Durable repository identity for VS Code runs](0026-durable-repository-identity.md).
 - [ADR 0027 — The official Perplexity CLI as the subscription research lane](0027-perplexity-cli-subscription-research-lane.md).
