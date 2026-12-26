@@ -46,4 +46,5 @@ Do not use an ADR to justify bypassing a failing deterministic gate. Fix the pro
 - [ADR 0030 — Reviewed managed-block updates for existing knowledge notes](0030-reviewed-managed-knowledge-writes.md) (Accepted).
 - [ADR 0031 — Related knowledge from a named specialist](0031-agent-related-knowledge.md).
 - [ADR 0032 — Knowledge in a Remote - WSL window, and Windows CI for the knowledge tests](0032-remote-wsl-knowledge-and-windows-ci.md).
+- [ADR 0033 — Reviewed pack presets](0033-reviewed-pack-presets.md).
 - [ADR 0034 — A Marketplace pre-release channel and a standalone `ccon` release asset](0034-pre-release-channel-and-cli-asset.md).
