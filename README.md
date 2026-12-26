@@ -22,7 +22,7 @@ before relying on a stage as implemented.
 ## Status
 
 **Target:** architect-first workflow, built incrementally on the v0.1 workstation/VS Code foundation.
-**Current checkpoint:** [Architect Code Conductor 0.2.0](https://marketplace.visualstudio.com/items?itemName=hybridcloudworks.code-conductor-vscode) is published on the Visual Studio Marketplace (2026-12-10) under the compatibility identifier `hybridcloudworks.code-conductor-vscode`, with the same signed package attached to the [v0.2.0 GitHub release](https://github.com/saulpatinojr/Proj-Code_Conductor/releases/tag/v0.2.0); it does not itself implement the cloud-architect direction. See [`docs/STATUS.md`](docs/STATUS.md) for release and validation limits, and [`docs/INSTALL.md`](docs/INSTALL.md) for installation.
+**Current checkpoint:** [Architect Code Conductor](https://marketplace.visualstudio.com/items?itemName=hybridcloudworks.code-conductor-vscode) is published on the Visual Studio Marketplace (since 0.2.0, 2026-12-10) under the compatibility identifier `hybridcloudworks.code-conductor-vscode`, with the same signed package attached to each [GitHub release](https://github.com/saulpatinojr/Proj-Code_Conductor/releases); it does not itself implement the cloud-architect direction. See [`docs/STATUS.md`](docs/STATUS.md) for release and validation limits, and [`docs/INSTALL.md`](docs/INSTALL.md) for installation.
 
 See [`docs/STATUS.md`](docs/STATUS.md) for the maintained checkpoint, GitHub issue **#7** for the durable product roadmap/backlog, and the [architect-prioritized open-issue assessment](docs/ARCHITECT-ISSUE-PRIORITIES.md) for evidence-based feasibility and priority.
 
