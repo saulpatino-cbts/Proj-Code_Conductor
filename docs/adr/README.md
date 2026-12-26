@@ -41,3 +41,4 @@ Do not use an ADR to justify bypassing a failing deterministic gate. Fix the pro
 - [ADR 0025 — Knowledge receipts, decision history and a read-only knowledge review](0025-knowledge-receipts-decision-history-and-review.md).
 - [ADR 0026 — Durable repository identity for VS Code runs](0026-durable-repository-identity.md).
 - [ADR 0027 — The official Perplexity CLI as the subscription research lane](0027-perplexity-cli-subscription-research-lane.md).
+- [ADR 0029 — Notes can declare a pack by its package reference](0029-pack-knowledge-sources.md) (Proposed, pending owner confirmation).
