@@ -992,6 +992,8 @@ process.exit(2);
       expect(warn.mock.calls.length).toBe(before + 3);
       expect(host.prompts).toBe(prompts); expect(host.pickOptions.length).toBe(picks);
     }
+    // The remote refusal names the remote and the one remote that is supported (ADR 0032).
+    expect(warn.mock.calls.some((call) => String(call[0]).includes('(ssh-remote)') && String(call[0]).includes('only Remote - WSL is supported'))).toBe(true);
     // None of them asked for, or about, a repository first.
     const info = vi.mocked(vscode.window.showInformationMessage);
     expect(info.mock.calls.filter((call) => /Select which repository|Open a repository folder/.test(String(call[0])))).toHaveLength(0);
@@ -1759,6 +1761,14 @@ process.exit(2);
     host.knowledgeSetting = true; host.remoteName = 'ssh-remote';
     await host.commands.get('codeConductor.refresh')!();
     expect(await packRow()).toBeUndefined();
+    // A Remote - WSL window's extension host is Linux, so the row and the note it leads to work there (ADR 0032).
+    host.remoteName = 'wsl';
+    await host.commands.get('codeConductor.refresh')!();
+    const wslRow = await packRow();
+    expect(wslRow?.command.command).toBe('codeConductor.knowledge');
+    host.picks = [only('Pack choice'), 'Open in editor'];
+    await host.commands.get(wslRow.command.command)!(...wslRow.command.arguments);
+    expect(host.opened.at(-1)?.fsPath).toBe(notePath);
   });
   it('opens with what the repository needs: decisions, next actions, the latest run, workstation and policy (#138)', async () => {
     const { run, runPath } = await setup(true);

@@ -33,7 +33,8 @@ import { startupSnapshot, type StartupMode } from './startup.js';
 import { cliProcessSpec, localCommandName, missingBaselineCommands } from './execution.js';
 import { absolutePathEnvironment, resolveExecutable, runIsolated } from '@code-conductor/core/processes';
 import { applyKnowledgeLayer, layerPreview, planKnowledgeLayer, vaultUnchanged, KNOWLEDGE_SETTING_KEY, KNOWLEDGE_SETTING_SECTION, type CliOutcome } from './knowledge-setup.js';
-import { catalogSelectionReference, knowledgeHostSupported, packKnowledgeLink, type KnowledgeHost } from './pack-knowledge.js';
+import { catalogSelectionReference, packKnowledgeLink } from './pack-knowledge.js';
+import { knowledgeHostProblem, knowledgeHostRefusal, knowledgeHostSupported, type KnowledgeHost } from './knowledge-host.js';
 
 /**
  * The optional knowledge layer is off unless the person turns it on in their own user settings (ADR 0023).
@@ -49,7 +50,7 @@ function knowledgeEnabled(): boolean {
   return value?.workspaceValue === undefined && value?.workspaceFolderValue === undefined && configuration.get<boolean>(KNOWLEDGE_SETTING_KEY) === true;
 }
 function knowledgeHost(): KnowledgeHost {
-  return { enabled: knowledgeEnabled(), trusted: vscode.workspace.isTrusted, remote: !!vscode.env.remoteName, platform: process.platform };
+  return { enabled: knowledgeEnabled(), trusted: vscode.workspace.isTrusted, remoteName: vscode.env.remoteName, platform: process.platform };
 }
 
 /**
@@ -271,7 +272,7 @@ function runNode(manifest: RunManifest, scope: Exclude<RunScope, 'hidden'>): Nod
     });
     const blocking = result?.findings.filter((finding) => finding.blocking).length ?? 0;
     const specialist = assignment.manualSpecialist;
-    const showAgentKnowledge = specialist && actionable && knowledgeEnabled() && vscode.workspace.isTrusted && !vscode.env.remoteName && process.platform === 'linux';
+    const showAgentKnowledge = specialist && actionable && knowledgeHostSupported(knowledgeHost());
     children.push({
       label: assignment.manualSpecialist
         ? `${printable(assignment.role, 40)} · ${printable(assignment.manualSpecialist.id, 80)} (manual referral)`
@@ -548,7 +549,7 @@ function packNodes(root: string, discovery?: LocalDiscovery): Node[] {
     }),
     { label: 'Targets', description: inventory.targets.map((target) => printable(target, 40)).join(', ') || 'none', icon: 'symbol-array', command: openFile(root, 'apm.yml', 'Open apm.yml') },
     // Optional knowledge backlinks (#141): notes that declare the pack manifest as a source. Nothing is shown with knowledge off.
-    // Only where knowledge can run (trusted local Linux), so the row never leads to an unsupported-host warning.
+    // Only where knowledge can run (trusted Linux, local or Remote - WSL), so the row never leads to an unsupported-host warning.
     ...(knowledgeHostSupported(knowledgeHost()) && inventory.manifestSha256 ? [{ label: 'Related knowledge', description: 'notes that declare apm.yml', icon: 'book', tooltip: 'List the local knowledge notes that declare apm.yml as a source, and open one. Notes are navigation only: they are not audit evidence and grant no install or runtime authority. Notes about one pack are listed under that pack; projected files cannot be declared.', command: { command: 'codeConductor.knowledge', title: 'Related knowledge', arguments: [undefined, 'file:apm.yml'] } } satisfies Node] : []),
     { label: previewUnavailable ? 'Pack projection preview unavailable' : 'Preview pack projections', description: previewUnavailable ?? 'optional · Codex · local Linux or WSL', tooltip: previewUnavailable ? `${previewUnavailable}. No APM process was started.` : `Select reviewed public packs and compare their staged Codex projections. ${apmAvailability} Preview requires bubblewrap; downloads happen only on request. Repository files are unchanged; installation is separate.`, icon: previewUnavailable ? 'info' : 'diff', ...(previewUnavailable ? {} : { command: { command: 'codeConductor.previewPacks', title: 'Preview pack projections' } }) },
     ...installActions,
@@ -1042,7 +1043,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push({ dispose: invalidateKnowledgeScope });
   const knowledgeKey = (r: string): string => `codeConductor.knowledge.${encodeURIComponent(r)}`;
   const connectionFor = (r: string | undefined): VaultConnection | undefined => r ? context.workspaceState.get<VaultConnection>(knowledgeKey(r)) : undefined;
-  const knowledgeAvailable = (): boolean => vscode.workspace.isTrusted && !vscode.env.remoteName && process.platform === 'linux';
+  // Trusted, Linux, and local or Remote - WSL; every other remote and native Windows or macOS is refused (ADR 0016, ADR 0032).
+  const knowledgeAvailable = (): boolean => knowledgeHostProblem(knowledgeHost()) === undefined;
   const managedKnowledgeConnection = (r: string | undefined): VaultConnection | undefined => {
     if (!knowledgeAvailable() || !knowledgeEnabled() || !vscode.workspace.workspaceFolders?.some(({ uri }) => uri.scheme === 'file' && uri.fsPath === r)) return undefined;
     const connection = connectionFor(r);
@@ -1246,7 +1248,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.connectKnowledge', async () => {
     if (await knowledgeOff()) return;
     const r = await requireRoot(); if (!r || !knowledgeEnabled()) return;
-    if (!knowledgeAvailable()) { await vscode.window.showWarningMessage('Knowledge indexing requires a trusted local Linux workspace with descriptor-safe reads. Windows, macOS and remote hosts remain unsupported for indexing.'); return; }
+    if (!knowledgeAvailable()) { await vscode.window.showWarningMessage(knowledgeHostRefusal('Knowledge indexing', knowledgeHost())); return; }
     const vault = await vscode.window.showOpenDialog({ canSelectFiles: false, canSelectFolders: true, canSelectMany: false, openLabel: 'Select existing Obsidian vault' });
     if (!vault?.[0] || vault[0].scheme !== 'file' || r !== root() || !knowledgeEnabled()) return;
     const folder = await vscode.window.showOpenDialog({ canSelectFiles: false, canSelectFolders: true, canSelectMany: false, defaultUri: vault[0], openLabel: 'Select allowed folder inside vault' });
@@ -1291,7 +1293,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }));
   const setupKnowledgeVault = async (): Promise<void> => {
     const r = await requireRoot(); if (!r || !knowledgeEnabled()) return;
-    if (!knowledgeAvailable()) { await vscode.window.showWarningMessage('Setting up a knowledge vault requires a trusted local Linux workspace with descriptor-safe reads. Windows, macOS and remote hosts remain unsupported.'); return; }
+    if (!knowledgeAvailable()) { await vscode.window.showWarningMessage(knowledgeHostRefusal('Setting up a knowledge vault', knowledgeHost())); return; }
     const picked = await vscode.window.showOpenDialog({ canSelectFiles: false, canSelectFolders: true, canSelectMany: false, openLabel: 'Select empty Obsidian vault' });
     if (!picked?.[0] || picked[0].scheme !== 'file' || r !== root() || !knowledgeAvailable() || !knowledgeEnabled()) return;
     let plan: ReturnType<typeof planKnowledgeLayer>;
@@ -1327,7 +1329,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.searchKnowledge', async () => {
     if (await knowledgeOff()) return;
     const r = await requireRoot(); if (!r || !knowledgeEnabled()) return;
-    if (!knowledgeAvailable()) { await vscode.window.showWarningMessage('Knowledge search requires a trusted local Linux workspace; remote/Windows/macOS indexing remains unsupported.'); return; }
+    if (!knowledgeAvailable()) { await vscode.window.showWarningMessage(knowledgeHostRefusal('Knowledge search', knowledgeHost())); return; }
     const connection = connectionFor(r);
     if (!connection) { await vscode.commands.executeCommand('codeConductor.connectKnowledge'); return; }
     if (!sameRepository(connection.repository, r)) return;
@@ -1373,7 +1375,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }));
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.updateManagedKnowledge', async () => {
     if (await knowledgeOff()) return;
-    if (!knowledgeAvailable()) { await vscode.window.showWarningMessage('Managed note updates require a trusted local Linux workspace. Nothing was written.'); return; }
+    if (!knowledgeAvailable()) { await vscode.window.showWarningMessage(`${knowledgeHostRefusal('A managed note update', knowledgeHost())} Nothing was written.`); return; }
     const r = root();
     const connection = managedKnowledgeConnection(r);
     if (!connection) { await vscode.window.showWarningMessage('Select a repository and connect its knowledge vault first. Nothing was written.'); return; }
@@ -1476,9 +1478,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(vscode.commands.registerCommand('codeConductor.knowledge', async (runId: unknown, selector?: unknown) => {
     if (await knowledgeOff()) return;
     // Refuse an unsupported host before offering repository selection, and again after it.
-    if (!knowledgeAvailable()) { await vscode.window.showWarningMessage('Knowledge indexing requires a trusted local Linux workspace; remote/Windows/macOS indexing remains unsupported.'); return; }
+    if (!knowledgeAvailable()) { await vscode.window.showWarningMessage(knowledgeHostRefusal('Knowledge indexing', knowledgeHost())); return; }
     const r = await requireRoot(); if (!r || !knowledgeEnabled()) return;
-    if (!knowledgeAvailable()) { await vscode.window.showWarningMessage('Knowledge indexing requires a trusted local Linux workspace; remote/Windows/macOS indexing remains unsupported.'); return; }
+    if (!knowledgeAvailable()) { await vscode.window.showWarningMessage(knowledgeHostRefusal('Knowledge indexing', knowledgeHost())); return; }
     const isAssignment = !!selector && typeof selector === 'object' && 'assignmentId' in selector;
     const assignmentId = isAssignment ? selector.assignmentId : undefined;
     const sourceKey = isAssignment ? undefined : selector;
@@ -1538,11 +1540,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   /** Shared entry checks for the source-to-note commands; returns the scope when knowledge may be indexed here. */
   const knowledgeScope = async (): Promise<{ r: string; connection: VaultConnection } | undefined> => {
     if (await knowledgeOff()) return undefined;
-    const unsupported = async (): Promise<undefined> => { await vscode.window.showWarningMessage('Knowledge indexing requires a trusted local Linux workspace; remote/Windows/macOS indexing remains unsupported.'); return undefined; };
+    const unsupported = async (): Promise<undefined> => { await vscode.window.showWarningMessage(knowledgeHostRefusal('Knowledge indexing', knowledgeHost())); return undefined; };
     // Refuse an unsupported host before offering repository selection, and again after it.
     if (!knowledgeAvailable()) return unsupported();
     const r = await requireRoot(); if (!r || !knowledgeEnabled()) return undefined;
-    if (!knowledgeAvailable()) { await vscode.window.showWarningMessage('Knowledge indexing requires a trusted local Linux workspace; remote/Windows/macOS indexing remains unsupported.'); return undefined; }
+    if (!knowledgeAvailable()) { await vscode.window.showWarningMessage(knowledgeHostRefusal('Knowledge indexing', knowledgeHost())); return undefined; }
     const connection = connectionFor(r);
     if (!connection) { await vscode.commands.executeCommand('codeConductor.connectKnowledge'); return undefined; }
     return sameRepository(connection.repository, r) ? { r, connection } : undefined;
